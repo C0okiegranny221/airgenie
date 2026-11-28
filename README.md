@@ -102,6 +102,27 @@ From the project's test runs (16 Oct and 28 Nov 2026). Speech figures use synthe
 The language model is the slowest and most variable step: on the free tier its first words take anywhere from
 about 1.5 s to over 10 s depending on load.
 
+## Run it with Docker
+
+The quickest way to run your own copy, on any machine with [Docker](https://docs.docker.com/get-docker/):
+
+```bash
+git clone https://github.com/C0okiegranny221/airgenie.git && cd airgenie
+cp .env.example .env        # then add your free GEMINI_API_KEY from aistudio.google.com
+docker compose up --build   # open http://localhost:8080 once the logs say "server ready"
+```
+
+- The first start downloads about 5 GB of speech and search models into a Docker volume, so it takes a while.
+  Later starts take about a minute.
+- The search index is included in the repo, so there is nothing else to build.
+- Docker can't use an Apple GPU, so speech recognition runs on the CPU and is much slower than in the live demo:
+  about 20 s to transcribe a spoken question on a 10-core Apple Silicon Mac. Typed questions are unaffected. For
+  the full-speed voice experience, use the live demo or run it natively on a Mac (below).
+- The microphone works at `http://localhost`. Browsers only allow it on localhost or HTTPS.
+- Telegram summaries and "Talk to a person" switch on when `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` and `PUBLIC_URL`
+  are set in `.env`. Everything else works without them.
+- To use another port, run `AIRGENIE_PORT=9000 docker compose up`.
+
 ## Run it yourself
 
 Requirements: macOS on Apple Silicon, Python 3.11, [`uv`](https://docs.astral.sh/uv/), `brew install espeak-ng`,
@@ -110,7 +131,7 @@ and a free Gemini API key from aistudio.google.com. The first run downloads abou
 ```bash
 uv sync
 cp .env.example .env                       # add GEMINI_API_KEY
-.venv/bin/python -m ingest.run_all --fetch # download the policy documents, build the index and tables
+# the search index and policy tables are included; rebuild with `.venv/bin/python -m ingest.run_all --fetch`
 .venv/bin/python server.py                 # web demo on http://127.0.0.1:8080
 ```
 

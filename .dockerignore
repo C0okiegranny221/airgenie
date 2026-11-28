@@ -1,0 +1,17 @@
+# Keep the build context small and free of secrets and local state.
+.git
+.venv
+.env
+.env.*
+!.env.example
+__pycache__
+*.py[cod]
+.pytest_cache
+.DS_Store
+calls
+report
+data/pdfs/*.pdf
+eval/results
+docs
+.impeccable
+.playwright-mcp
