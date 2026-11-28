@@ -115,13 +115,39 @@ docker compose up --build   # open http://localhost:8080 once the logs say "serv
 - The first start downloads about 5 GB of speech and search models into a Docker volume, so it takes a while.
   Later starts take about a minute.
 - The search index is included in the repo, so there is nothing else to build.
-- Docker can't use an Apple GPU, so speech recognition runs on the CPU and is much slower than in the live demo:
-  about 20 s to transcribe a spoken question on a 10-core Apple Silicon Mac. Typed questions are unaffected. For
-  the full-speed voice experience, use the live demo or run it natively on a Mac (below).
+- Spoken questions are slow in Docker (see below); typed questions are not. For full-speed voice, use the live demo
+  or run it natively on a Mac.
 - The microphone works at `http://localhost`. Browsers only allow it on localhost or HTTPS.
 - Telegram summaries and "Talk to a person" switch on when `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` and `PUBLIC_URL`
   are set in `.env`. Everything else works without them.
 - To use another port, run `AIRGENIE_PORT=9000 docker compose up`.
+
+### Why voice is slower in Docker
+
+Docker gives the same answers as the live demo, because it runs the same models, code and search index. In our
+test, spoken questions were transcribed word for word and answered the same way. Only the speed differs.
+Measured on a 10-core Apple Silicon Mac:
+
+| Step | Native on the Mac | In Docker on the same Mac |
+|---|---|---|
+| Speech to text | about 1-2 s | about 19 s |
+| Policy search | about 0.4-0.6 s | about 2-4 s |
+| Gemini, first words | about 1-3 s | about 1-3 s (runs in the cloud either way) |
+
+The reasons:
+
+- **No GPU in the container.** On a Mac, Docker runs containers inside a Linux virtual machine, and macOS does not
+  let that machine use the Apple GPU. Natively, the speech model runs on the GPU (`mps`). In Docker the same code
+  falls back to the CPU.
+- **A large speech model.** Speech recognition uses a Hinglish fine-tune of Whisper large-v3-turbo (about 809
+  million parameters). A GPU runs it in parallel; a CPU is roughly 10-20 times slower for a model this size.
+- **Heavier arithmetic on the CPU.** The model runs in 16-bit floating point on the GPU but 32-bit on the CPU,
+  where 16-bit is slow or unsupported.
+- **Virtual machine overhead.** The container shares the Mac's CPU and a fixed memory allowance with everything else
+  running, so search is slower too.
+
+On an Intel or AMD laptop without a GPU, expect speech recognition to be about as slow, or slower. The image is
+CPU-only, so an NVIDIA GPU is not used either.
 
 ## Run it yourself
 
