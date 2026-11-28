@@ -1,0 +1,98 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+AirGenie is a voice agent that answers IndiGo/DGCA airline-policy questions in Hindi, English and Hinglish from
+public documents, with a web demo, call summaries to Telegram and a "talk to a person" handover. README.md has the
+user-facing overview; PRODUCT.md and DESIGN.md hold product facts and the web UI's visual system.
+
+## Commands
+
+The repo path contains a space (`airline_voice_agent copy`): quote it in shell commands. Python 3.11 via `uv`;
+always run through `.venv/bin/python`.
+
+```bash
+uv sync                                      # install (macOS Apple Silicon; also needs `brew install espeak-ng`)
+.venv/bin/python -m ingest.run_all [--fetch] # build data/processed, data/lancedb, data/policy.db (PDFs are gitignored)
+.venv/bin/python server.py                   # web demo on :8080 (PORT env); ~30-110 s model warm-up before /api/health says ready
+.venv/bin/python chat.py                     # typed call in the terminal
+.venv/bin/python main.py [--vad]             # voice call on the laptop mic/speakers
+.venv/bin/python -m pytest                   # all tests: offline, no API key needed
+.venv/bin/python -m pytest tests/test_handoff.py::test_caller_and_rep_talk_through_the_relay   # one test
+.venv/bin/python -m rag.retriever "can I carry a power bank" --route domestic
+.venv/bin/python -m eval.retrieval_experiments --ablations   # offline retrieval accuracy/latency
+.venv/bin/python -m agent.provider_check     # live provider check (makes API calls)
+```
+
+There is no linter or build step. The web UI is plain HTML/CSS/JS in `web/` served by `server.py` (no bundler).
+
+Side effect to know: `reporting.py` appends every pytest run, call, benchmark and eval to `report/` (gitignored),
+via `tests/conftest.py` for tests. Set `REPORT=0` for throwaway runs. Calls also write `calls/<call_id>/`.
+
+## Architecture
+
+**One caller turn** (shared by `server.py`, `chat.py`, `main.py`): `agent/pipeline.run_turn` →
+`CallSession.note_details` (regex caller details in `agent/caller_details.py` plus language detection in
+`agent/language.py`) → `_prefetch_booking` (if the words contain a demo PNR and that booking's last name,
+`get_booking` runs locally and its result is injected as `<booking_lookup>`, saving a tool round) →
+`rag/retriever.retrieve` (LanceDB BM25 + bge-m3 vectors, RRF; English turns reranked with MiniLM over the top
+`rerank_candidates`) → `CallSession.add_user_turn` → `agent.respond()` streams text while running a manual tool
+loop over `rag/tools.run_tool` → `complete_turn` writes the transcript record.
+
+**LLM layer.** `agent/llm.make_agent` picks `agent/llm_openai.OpenAICompatAgent` (Gemini/Groq through the OpenAI
+SDK; Gemini 3.5 Flash-Lite by default, Flash as fallback, see `config.PROVIDERS`) or `agent/llm.ClaudeAgent`.
+Fallback behaviour lives in `llm_openai._stream`: 8 s read timeout per model, 25 s on the last model left, and a
+model that returns 429 is skipped for 10 minutes. `agent/structured.parse` (summaries, eval judge) uses a 90 s
+timeout. Tool schemas are Anthropic-style in `rag/tools.TOOL_SCHEMAS` and converted for OpenAI; `run_tool`
+validates inputs itself, because streamed tool input skips API-side validation.
+
+**Session memory** (`agent/session.py`): `api_messages` is the exact provider-format history and is append-only,
+with one deliberate exception: passages older than `KEEP_PASSAGE_TURNS` are pruned from earlier user messages and
+their chunk IDs become sendable again. Passages are otherwise sent once per call (`sent_chunk_ids`). The system
+prompt (`agent/prompts.system_prompt`) must stay byte-identical across turns (caching): put per-call values in the
+user turn.
+
+**Answers must be grounded.** Figures come from passages or from `data/tables/*.csv`, built into `data/policy.db`
+by `ingest/build_tables.py`, which checks each row's verbatim source quote against the parsed text. Disruption tools
+compute entitlements so the model never does arithmetic. Demo bookings are in `data/mock/bookings.json`.
+
+**Bilingual output.** Hinglish callers get replies written in Devanagari (prompt rule). `voice/tts.py` routes each
+sentence by script to Kokoro's Hindi or English voice, and `voice/sentence_splitter.py` releases speakable pieces
+early (including at the Hindi danda `।`).
+
+**Web server** (`server.py`), one WebSocket per call at `/ws`:
+- JSON frames carry control and text. Binary frames from the browser are one whole 16 kHz int16 utterance, except
+  during a live handover, when they are relayed PCM. The protocol is in the module docstring.
+- Each turn runs `llm_worker` and `tts_worker` threads joined by queues. If no text arrives about 1.2 s after the
+  end of speech, a cached "one moment" filler plays.
+- `gpu.LOCK` serialises the GPU models (STT, TTS). The search models run on the CPU behind their own lock in
+  `rag/embed.py`, so concurrent calls only queue for GPU work while LLM calls run in parallel.
+- Fixed lines (greeting, fillers, farewells, handover lines) are synthesised once at startup into `_cache`.
+
+**Talk to a person** (`handoff.py` plus `server.py` plus `web/rep.html`, `web/rep.js`, `web/live-audio.js`):
+- `handoff.Desk` models a single rep, so only one transfer can be ringing or live at a time.
+- A request sends a Telegram briefing with a one-time `rep.html#t=<token>` link. The message is edited a few
+  seconds later with a "call so far" summary from `agent/summary.summarise_so_far`.
+- When the rep answers, `/ws/rep` and the caller's `/ws` relay PCM frames to each other.
+- The button only appears after `ASK_RE` (caller asks) or `OFFER_RE` (AirGenie offers) matches. `OFFER_RE` is
+  tied to the prompt's exact button wording ("Talk to a person" / "टॉक टू ए पर्सन"): change both together.
+- Twilio voice was tried and abandoned: the free trial can't place server-initiated calls.
+
+**Summaries and notifications.** `agent/summary.generate` runs at hang-up, checks that every quoted figure appears
+in what was said or returned by a tool, and saves `summary.json`/`summary.md`. `notify.send_summary` sends to
+Telegram if it is configured, otherwise to WhatsApp (Twilio sandbox, capped by `WHATSAPP_MAX_SENDS`). Message text
+for all channels is built in `notify/text.py`.
+
+## Tests
+
+Tests are offline: LLM streams are faked with real SDK types (`tests/test_llm_openai.py`, `test_llm_loop.py`), and
+the handover relay is driven end to end through `server.app` with FastAPI's TestClient and a stubbed Telegram
+(`tests/test_handoff.py`). Tests that build a `CallSession` monkeypatch `agent.session.CONFIG` to a tmp dir.
+
+## Operating notes
+
+- The live demo runs on the developer's Mac behind ngrok (`PUBLIC_URL` in `.env`). Restarting `server.py` drops
+  active calls, and the public link errors until warm-up finishes.
+- The server log contains binary progress-bar bytes: read it with `grep -a`.
+- The Gemini free tier is rate-limited per day. Heavy testing can exhaust Flash, and then everything runs on
+  Flash-Lite.
