@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>AirGenie · Talk to an airline-policy voice agent in Hindi, English or Hinglish</title>
+<meta name="description" content="AirGenie is an independent voice-agent demo that answers air-travel policy questions out loud, in Hindi, English or Hinglish, from public IndiGo and DGCA documents.">
+<meta name="theme-color" content="#F2C200">
+<link rel="preload" href="/fonts/anek-latin-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%23F2C200'/%3E%3Crect x='2' y='2' width='28' height='28' rx='3' fill='none' stroke='%23111' stroke-width='2.5'/%3E%3Ctext x='16' y='22.5' font-family='Arial' font-weight='900' font-size='16' text-anchor='middle' fill='%23111'%3EAG%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="8.5" y="2.5" width="7" height="12" rx="3.5"/><path d="M5 11.5a7 7 0 0 0 14 0M12 18.5v3"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><path d="M5 3.5h3.2l1.6 4.4-2.2 1.4a11 11 0 0 0 7.1 7.1l1.4-2.2 4.4 1.6V19a1.5 1.5 0 0 1-1.6 1.5A16.5 16.5 0 0 1 3.5 5.1 1.5 1.5 0 0 1 5 3.5z"/></symbol>
+  <symbol id="i-hang" viewBox="0 0 24 24"><path d="M2.5 14.2c5.4-4.6 13.6-4.6 19 0l-1.9 3.1-3.8-1.2-.4-2.7a10 10 0 0 0-6.8 0l-.4 2.7-3.8 1.2z"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M3 12h16M13 5.5l6.5 6.5-6.5 6.5"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M4 12h14M12 5l7 7-7 7"/></symbol>
+  <symbol id="i-speaker" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4.5 4.5 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/></symbol>
+  <symbol id="i-dots" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></symbol>
+  <symbol id="i-person" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4.5 19.5l1.2-3.6A8 8 0 1 1 8.6 18.6z"/></symbol>
+</svg>
+
+<header class="strip">
+  <p class="strip__note"><span lang="hi">स्वतंत्र डेमो</span> · Independent demo, not affiliated with IndiGo</p>
+  <nav class="strip__nav" aria-label="Sections">
+    <a href="#bookings"><span lang="hi">बुकिंग</span> Bookings</a>
+    <a href="#how"><span lang="hi">कैसे</span> How it works</a>
+    <a href="#results"><span lang="hi">नतीजे</span> Results</a>
+  </nav>
+</header>
+
+<main>
+  <section class="board" aria-labelledby="name">
+    <span class="rivet rivet--tl"></span><span class="rivet rivet--tr"></span><span class="rivet rivet--bl"></span><span class="rivet rivet--br"></span>
+    <h1 id="name" class="board__name">
+      <span class="board__deva" lang="hi">एयरजीनी</span>
+      <span class="board__latin">AirGenie</span>
+    </h1>
+    <p class="board__hook">
+      <span lang="hi">बोलकर पूछिए: बैगेज, रिफंड, डिले।</span>
+      <span>Ask out loud about baggage, refunds and delays, in Hindi, English or Hinglish, and hear the answer back.</span>
+    </p>
+  </section>
+
+  <section class="console" id="try" aria-label="Live call">
+    <span class="rivet rivet--tl"></span><span class="rivet rivet--tr"></span>
+    <div class="console__controls">
+      <div class="signal" id="signal" data-state="offline" role="status" aria-live="polite">
+        <svg class="signal__glyph" aria-hidden="true"><use href="#i-phone"/></svg>
+        <span class="signal__text"><span lang="hi" id="signal-hi">लाइन खाली है</span><span id="signal-en">Line free. Start a call.</span></span>
+      </div>
+
+      <button class="plate plate--go" id="talk" type="button" aria-describedby="talk-help">
+        <svg aria-hidden="true"><use href="#i-phone"/></svg>
+        <span class="plate__label"><span lang="hi" id="talk-hi">कॉल शुरू करें</span><span id="talk-en">Start call</span></span>
+      </button>
+      <p class="console__help" id="talk-help">Tap to talk, tap again when you're done. On a keyboard, hold the space bar. Headphones help in a noisy room.</p>
+      <p class="console__help console__help--person"><svg aria-hidden="true"><use href="#i-person"/></svg><span>Need a person? Ask for an agent, and AirGenie offers to put you through to a person from the support team, right on this page.</span></p>
+
+      <form class="type" id="type-form" autocomplete="off">
+        <label class="type__label" for="type-input"><span lang="hi">या लिखिए</span> Or type</label>
+        <div class="type__row">
+          <input id="type-input" class="type__input" maxlength="600" placeholder="Meri flight late hai, mujhe kya milega?" enterkeyhint="send">
+          <button class="type__send" type="submit" aria-label="Send typed question"><svg aria-hidden="true"><use href="#i-send"/></svg></button>
+        </div>
+      </form>
+
+      <button class="plate plate--person" id="handoff" type="button" hidden>
+        <svg aria-hidden="true"><use href="#i-person"/></svg>
+        <span class="plate__label"><span lang="hi" id="handoff-hi">एजेंट से बात करें</span><span id="handoff-en">Talk to a person</span></span>
+      </button>
+
+      <button class="plate plate--stop" id="hangup" type="button" hidden>
+        <svg aria-hidden="true"><use href="#i-hang"/></svg>
+        <span class="plate__label"><span lang="hi">कॉल खत्म करें</span><span>Hang up and get the summary</span></span>
+      </button>
+    </div>
+
+    <div class="console__board">
+      <ol class="turns" id="turns" aria-live="polite" aria-label="Conversation">
+        <li class="turns__empty" id="turns-empty">
+          <p class="turns__empty-hi" lang="hi">यहाँ आपकी बातचीत दिखेगी।</p>
+          <p>Your conversation appears here, with how long each answer took to start speaking.</p>
+        </li>
+      </ol>
+
+      <div class="tickets">
+        <h2 class="tickets__title"><span lang="hi">ये पूछकर देखिए</span> Try asking</h2>
+        <ul class="tickets__list">
+          <li><button class="ticket" type="button" data-q="Meri flight teen ghante late hai, mujhe kya milega?"><span class="ticket__lang">Hinglish</span>Meri flight teen ghante late hai, mujhe kya milega?</button></li>
+          <li><button class="ticket" type="button" data-q="Can I carry a power bank in my checked bag?"><span class="ticket__lang">English</span>Can I carry a power bank in my checked bag?</button></li>
+          <li><button class="ticket" type="button" data-q="My PNR is Z9F3LW, last name Qureshi. My flight was cancelled. What am I owed?"><span class="ticket__lang">Booking</span>My PNR is Z9F3LW, last name Qureshi. What am I owed?</button></li>
+          <li><button class="ticket" type="button" data-q="Flight cancel ho gayi toh refund kitne din mein aayega? Maine card se pay kiya tha."><span class="ticket__lang">Hinglish</span>Flight cancel ho gayi toh refund kitne din mein aayega?</button></li>
+          <li><button class="ticket" type="button" data-q="How much cabin baggage can I take on a domestic flight?"><span class="ticket__lang">English</span>How much cabin baggage can I take on a domestic flight?</button></li>
+          <li><button class="ticket" type="button" data-q="Mera PNR T2H6NB hai, naam Iyer. Kya main free mein cancel kar sakti hoon?"><span class="ticket__lang">Booking</span>Mera PNR T2H6NB hai, naam Iyer. Free cancel ho sakta hai?</button></li>
+        </ul>
+      </div>
+
+      <section class="summary" id="summary" hidden aria-labelledby="summary-title">
+        <h2 id="summary-title" class="summary__title"><span lang="hi">कॉल का सारांश</span> Call summary</h2>
+        <p class="summary__narrative" id="summary-narrative"></p>
+        <div class="summary__wa" id="summary-wa">
+          <p class="summary__wa-status" id="summary-wa-status"></p>
+          <pre class="summary__wa-body" id="summary-wa-body"></pre>
+        </div>
+        <button class="plate plate--go plate--small" id="again" type="button">
+          <svg aria-hidden="true"><use href="#i-phone"/></svg>
+          <span class="plate__label"><span lang="hi">नई कॉल</span><span>Start a new call</span></span>
+        </button>
+      </section>
+    </div>
+  </section>
+
+  <section class="timetable" id="bookings" aria-labelledby="bookings-title">
+    <div class="section-head">
+      <h2 id="bookings-title" class="section-head__title"><span lang="hi">डेमो बुकिंग</span> Five bookings to try</h2>
+      <p class="section-head__lede">These passengers and flights are invented. Each is set up to show a different rule. AirGenie only opens a booking when you give both the PNR and the last name.</p>
+    </div>
+    <table class="tt">
+      <thead>
+        <tr><th scope="col"><span lang="hi">पीएनआर</span>PNR</th><th scope="col"><span lang="hi">उपनाम</span>Last name</th><th scope="col"><span lang="hi">फ्लाइट</span>Flight</th><th scope="col"><span lang="hi">स्थिति</span>Status</th><th scope="col"><span lang="hi">क्या दिखाती है</span>What it shows</th><th scope="col"><span class="vh">Ask</span></th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="tt__pnr">K7Q2PX</td><td>Mehta</td><td>6E 2041 · DEL <svg class="tt__arrow" aria-label="to"><use href="#i-arrow"/></svg> BOM</td>
+          <td><span class="tag tag--ok">On time</span></td><td>Checked bag allowance and free cancellation within 48 hours</td>
+          <td><button class="tt__ask" type="button" data-q="My PNR is K7Q2PX, last name Mehta. Can I still cancel for free?">Ask</button></td>
+        </tr>
+        <tr>
+          <td class="tt__pnr">M4D8RT</td><td>Sharma</td><td>6E 0617 · BLR <svg class="tt__arrow" aria-label="to"><use href="#i-arrow"/></svg> HYD</td>
+          <td><span class="tag tag--warn">Delayed 3 h 10 min</span></td><td>Meals owed under DGCA delay rules, and no refund option until 6 hours</td>
+          <td><button class="tt__ask" type="button" data-q="Mera PNR M4D8RT hai, last name Sharma. Flight late hai, mujhe kya milega?">Ask</button></td>
+        </tr>
+        <tr>
+          <td class="tt__pnr">Z9F3LW</td><td>Qureshi</td><td>6E 1463 · DEL <svg class="tt__arrow" aria-label="to"><use href="#i-arrow"/></svg> DXB</td>
+          <td><span class="tag tag--bad">Cancelled</span></td><td>Under 24 hours' notice: full refund plus compensation</td>
+          <td><button class="tt__ask" type="button" data-q="My PNR is Z9F3LW, last name Qureshi. My flight was cancelled. What am I owed?">Ask</button></td>
+        </tr>
+        <tr>
+          <td class="tt__pnr">T2H6NB</td><td>Iyer</td><td>6E 1027 · MAA <svg class="tt__arrow" aria-label="to"><use href="#i-arrow"/></svg> SIN</td>
+          <td><span class="tag tag--ok">On time</span></td><td>Travelling with an infant; why the free-cancellation window doesn't apply</td>
+          <td><button class="tt__ask" type="button" data-q="Mera PNR T2H6NB hai, naam Iyer. Kya main free mein cancel kar sakti hoon?">Ask</button></td>
+        </tr>
+        <tr>
+          <td class="tt__pnr">P5V1CJ</td><td>Das</td><td>6E 0379 · CCU <svg class="tt__arrow" aria-label="to"><use href="#i-arrow"/></svg> GAU</td>
+          <td><span class="tag tag--bad">Denied boarding</span></td><td>Overbooked, next flight 6.4 hours later: compensation worked out from the fare</td>
+          <td><button class="tt__ask" type="button" data-q="My PNR is P5V1CJ, last name Das. I was denied boarding. What compensation do I get?">Ask</button></td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="route" id="how" aria-labelledby="how-title">
+    <div class="section-head">
+      <h2 id="how-title" class="section-head__title"><span lang="hi">आवाज़ का रास्ता</span> Where your voice goes</h2>
+      <p class="section-head__lede">Everything except the language model runs on one MacBook. Replies are spoken sentence by sentence, so the first sentence plays while the rest is still being written.</p>
+    </div>
+    <ol class="route__line">
+      <li class="stop">
+        <h3 class="stop__name">Microphone</h3>
+        <p class="stop__what">Push-to-talk, recorded at 16 kHz and sent in one piece when you let go.</p>
+        <p class="stop__where">Your browser</p>
+      </li>
+      <li class="stop">
+        <h3 class="stop__name">Speech to text</h3>
+        <p class="stop__what">A Whisper model fine-tuned for Hinglish writes Hindi, English or a mix in Roman script.</p>
+        <p class="stop__where">Local</p>
+        <p class="stop__time">about 0.9 s</p>
+      </li>
+      <li class="stop">
+        <h3 class="stop__name">Policy search</h3>
+        <p class="stop__what">Keyword and meaning search over five public policy documents, filtered to your route and region.</p>
+        <p class="stop__where">Local</p>
+        <p class="stop__time">34 to 128 ms</p>
+      </li>
+      <li class="stop stop--cloud">
+        <h3 class="stop__name">Gemini 3.5 Flash-Lite</h3>
+        <p class="stop__what">Writes the reply and calls nine tools for figures: allowances, refund timelines, delay meals, compensation, booking lookup.</p>
+        <p class="stop__where">Cloud</p>
+        <p class="stop__time">varies with load</p>
+      </li>
+      <li class="stop">
+        <h3 class="stop__name">Speech</h3>
+        <p class="stop__what">Kokoro speaks each sentence: a Hindi voice for Devanagari, an English voice otherwise.</p>
+        <p class="stop__where">Local</p>
+        <p class="stop__time">about 0.65 s a sentence</p>
+      </li>
+      <li class="stop">
+        <h3 class="stop__name">Summary</h3>
+        <p class="stop__what">A structured summary, with every quoted figure checked against what was actually said, sent to the team on Telegram.</p>
+        <p class="stop__where">After you hang up</p>
+      </li>
+    </ol>
+    <p class="route__note">If the model hasn't started answering after 1.2 seconds, AirGenie says "one moment" in your language, so the line never goes silent.</p>
+    <p class="route__note route__note--person">Ask for a person and AirGenie hands you over like a real support line: a team member gets a briefing of your call on Telegram, joins from their phone with one tap, and you talk to them right here in your browser.</p>
+  </section>
+
+  <section class="results" id="results" aria-labelledby="results-title">
+    <div class="section-head">
+      <h2 id="results-title" class="section-head__title"><span lang="hi">जाँचे हुए नतीजे</span> Measured, not claimed</h2>
+      <p class="section-head__lede">From the project's test runs on 16 October 2026. Speech figures use synthetic voices; the answer check covers typed English questions.</p>
+    </div>
+    <dl class="plates">
+      <div class="plates__item plates__item--wide">
+        <dt><span lang="hi">गलत सुने गए शब्द</span>Words misheard</dt>
+        <dd><span class="plates__num">2.2%</span> English <span class="plates__sep" aria-hidden="true">/</span> <span class="plates__num">3.4%</span> Hinglish</dd>
+        <p class="plates__basis">Word error rate, 20 English and 16 Hinglish clips, clean audio. Barely changes with background noise at 15 dB.</p>
+      </div>
+      <div class="plates__item">
+        <dt><span lang="hi">सही जवाब</span>Answers judged correct</dt>
+        <dd><span class="plates__num">30</span> of 32</dd>
+        <p class="plates__basis">The other 2 were partly right; none were wrong.</p>
+      </div>
+      <div class="plates__item">
+        <dt><span lang="hi">सही पैराग्राफ मिला</span>Right passage found</dt>
+        <dd><span class="plates__num">18</span> of 20</dd>
+        <p class="plates__basis">In the top 4 results for English questions; 10 of 12 for Hinglish.</p>
+      </div>
+      <div class="plates__item">
+        <dt><span lang="hi">आवाज़ से टेक्स्ट</span>Speech to text</dt>
+        <dd><span class="plates__num">0.9</span> s</dd>
+        <p class="plates__basis">Median per utterance on an M2 MacBook.</p>
+      </div>
+      <div class="plates__item">
+        <dt><span lang="hi">टेक्स्ट से आवाज़</span>Speech synthesis</dt>
+        <dd><span class="plates__num">0.65</span> s</dd>
+        <p class="plates__basis">Median per sentence, about nine times faster than real time.</p>
+      </div>
+    </dl>
+    <p class="results__live" id="live-stats" hidden></p>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="foot__inner">
+    <p class="foot__name"><span lang="hi">एयरजीनी</span> AirGenie</p>
+    <p>An independent proof of concept built for the Whispr hackathon. It answers from public documents: the DGCA Civil Aviation Requirement on denied boarding, cancellations and delays (Section 3, Series M, Part IV), and IndiGo's published Conditions of Carriage, passenger-rights notices and baggage policy, as retrieved on 16 October 2026. It is not affiliated with or endorsed by IndiGo. Bookings are fictional and nothing can be changed. Fees can change: confirm before you travel.</p>
+    <p>Calls are transcribed, and a summary of each call is sent to the demo team on Telegram. Please don't share real personal or booking details.</p>
+  </div>
+</footer>
+
+<script src="/live-audio.js" defer></script>
+<script src="/app.js" defer></script>
+</body>
+</html>

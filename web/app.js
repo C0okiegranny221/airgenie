@@ -1,0 +1,510 @@
+/* AirGenie browser call client: push-to-talk capture, WebSocket protocol (see server.py), queued playback. */
+(() => {
+  "use strict";
+
+  const $ = (id) => document.getElementById(id);
+  const els = {
+    signal: $("signal"), signalHi: $("signal-hi"), signalEn: $("signal-en"),
+    talk: $("talk"), talkHi: $("talk-hi"), talkEn: $("talk-en"),
+    hangup: $("hangup"), form: $("type-form"), input: $("type-input"),
+    turns: $("turns"), empty: $("turns-empty"),
+    handoff: $("handoff"), handoffHi: $("handoff-hi"), handoffEn: $("handoff-en"),
+    summary: $("summary"), summaryNarrative: $("summary-narrative"),
+    waStatus: $("summary-wa-status"), waBody: $("summary-wa-body"), again: $("again"),
+    liveStats: $("live-stats"),
+  };
+
+  const SIGNS = {
+    offline: ["लाइन खाली है", "Line free. Start a call.", "phone"],
+    connecting: ["लाइन जुड़ रही है", "Connecting. The first call can take a few seconds.", "dots"],
+    idle: ["आपकी बारी", "Your turn. Tap to talk, or type.", "mic"],
+    recording: ["बोलिए, सुन रहे हैं", "Listening. Tap again when you're done.", "mic"],
+    transcribing: ["सुन लिया", "Turning your speech into text.", "dots"],
+    thinking: ["जवाब ढूँढ रहे हैं", "Looking it up in the policies.", "dots"],
+    speaking: ["एयरजीनी बोल रही है", "AirGenie is speaking. Tap to interrupt.", "speaker"],
+    summarising: ["सारांश बन रहा है", "Writing the call summary.", "dots"],
+    ended: ["कॉल खत्म", "Call ended. Your summary is below.", "phone"],
+    dropped: ["लाइन कट गई", "The line dropped. Start a new call.", "hang"],
+    busy: ["सभी लाइनें व्यस्त हैं", "All demo lines are busy. Try again in a minute.", "hang"],
+    handoff_requesting: ["एजेंट से जोड़ रहे हैं", "Putting you through to the support team.", "person"],
+    handoff_ringing: ["एजेंट को बुला रहे हैं", "Ringing the support team. Please hold.", "person"],
+    handoff_live: ["एजेंट लाइन पर", "You're talking to a person from the support team.", "person"],
+  };
+  const SIGN_CLASS = { idle: "idle", recording: "recording", transcribing: "working", thinking: "working",
+    connecting: "working", summarising: "working", speaking: "speaking",
+    handoff_requesting: "person", handoff_ringing: "person", handoff_live: "person" };
+
+  let ws = null, ready = false, serverState = "offline", localState = null;
+  let handoffState = null, live = null;   // handoffState: offered | requesting | ringing | live
+  let pendingText = null, pendingMeta = null, dropAudio = false;
+  let currentAgent = null, turnSentAt = 0, firstAudioAt = 0, firstDeltaAt = 0, heardTimes = [];
+
+  /* ---------------- UI helpers ---------------- */
+  function icon(name) { return `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`; }
+
+  function render() {
+    const playing = player.active();
+    const inHandoff = ["requesting", "ringing", "live"].includes(handoffState);
+    let state = inHandoff ? `handoff_${handoffState}` : (localState || serverState);
+    if (!localState && playing && ["idle", "thinking"].includes(serverState)) state = "speaking";
+    const [hi, en, glyph] = SIGNS[state] || SIGNS.idle;
+    els.signal.dataset.state = SIGN_CLASS[state] || "offline";
+    els.signalHi.textContent = hi; els.signalEn.textContent = en;
+    els.signal.querySelector("use").setAttribute("href", `#i-${glyph}`);
+
+    let mode, label;
+    if (!ws || ["offline", "dropped", "busy", "ended"].includes(state)) {
+      mode = "start"; label = ["कॉल शुरू करें", "Start call", "phone"];
+    } else if (state.startsWith("handoff_")) {
+      mode = "busy"; label = ["एजेंट से बात", "Talking to the support team", "person"];
+    } else if (state === "recording") {
+      mode = "recording"; label = ["भेजिए", "Tap to send", "send"];
+    } else if (state === "speaking" || state === "idle") {
+      mode = "talk"; label = ["बोलिए", state === "speaking" ? "Tap to interrupt and talk" : "Tap to talk", "mic"];
+    } else {
+      mode = "busy"; label = ["रुकिए", state === "connecting" ? "Connecting" : "Working on it", "dots"];
+    }
+    els.talk.dataset.mode = mode;
+    els.talk.setAttribute("aria-disabled", mode === "busy" ? "true" : "false");
+    els.talkHi.textContent = label[0]; els.talkEn.textContent = label[1];
+    els.talk.querySelector("use").setAttribute("href", `#i-${label[2]}`);
+    els.hangup.hidden = !ws || !ready || ["ended", "summarising", "dropped", "busy"].includes(state);
+    if (handoffState === "ringing" && !playing && !ringer.on) ringer.start();
+    if (handoffState !== "ringing" && ringer.on) ringer.stop();
+    els.handoff.hidden = !handoffState || !ws || ["ended", "summarising", "dropped"].includes(state);
+    const onLine = handoffState === "ringing" || handoffState === "live";
+    els.handoff.dataset.mode = onLine ? "live" : "offer";
+    els.handoff.setAttribute("aria-disabled", handoffState === "requesting" ? "true" : "false");
+    els.handoffHi.textContent = onLine ? "एजेंट कॉल खत्म करें" : "एजेंट से बात करें";
+    els.handoffEn.textContent = handoffState === "ringing" ? "Stop waiting" : onLine ? "End the call with the team" : "Talk to a person";
+  }
+
+  function scrollTurns() { els.turns.scrollTop = els.turns.scrollHeight; }
+
+  function addTurn(kind, text) {
+    els.empty.hidden = true;
+    els.turns.querySelectorAll(".turn:not(.turn--old)").forEach((t) => t.classList.add("turn--old"));
+    const li = document.createElement("li");
+    li.className = `turn turn--${kind}`;
+    const who = kind === "caller" ? ['<span lang="hi">आप</span>', "You"]
+      : kind === "error" ? ['<span lang="hi">सूचना</span>', "Notice"]
+      : kind === "info" ? ['<span lang="hi">सूचना</span>', "Support"]
+      : ['<span lang="hi">एयरजीनी</span>', "AirGenie"];
+    li.innerHTML = `<p class="turn__who">${who[0]}<span>${who[1]}</span></p><div class="turn__body"><p class="turn__text"></p></div>`;
+    li.querySelector(".turn__text").textContent = text || "";
+    els.turns.appendChild(li);
+    scrollTurns();
+    return li;
+  }
+
+  function agentRow() {
+    if (!currentAgent) {
+      currentAgent = addTurn("agent", "");
+      currentAgent.querySelector(".turn__text").innerHTML = `<span class="turn__pending">${icon("dots")}</span>`;
+      currentAgent.dataset.empty = "1";
+    }
+    return currentAgent;
+  }
+
+  function appendAgentText(text) {
+    const row = agentRow();
+    const p = row.querySelector(".turn__text");
+    if (row.dataset.empty) { p.textContent = ""; delete row.dataset.empty; }
+    p.textContent += text;
+    scrollTurns();
+  }
+
+  function notice(text) { addTurn("error", text); }
+  function info(text) { addTurn("info", text); }
+
+  const secs = (ms) => (ms == null ? null : (ms / 1000).toFixed(1));
+  const TOOL_NAMES = {
+    get_booking: "booking lookup", get_baggage_allowance: "baggage allowance", get_baggage_charges: "baggage charges",
+    get_change_cancellation_rules: "change rules", get_refund_timeline: "refund timeline",
+    get_delay_entitlements: "delay entitlements", get_denied_boarding_compensation: "denied-boarding compensation",
+    get_cancellation_compensation: "cancellation compensation", get_downgrade_reimbursement: "downgrade refund",
+  };
+
+  // The server can finish a turn before its first clip has started playing; wait for it (up to 5 s).
+  function pinWhenHeard(row, timings, tools, tries = 0) {
+    if (!firstAudioAt && tries < 50 && player.active()) { setTimeout(() => pinWhenHeard(row, timings, tools, tries + 1), 100); return; }
+    pinTimings(row, timings, tools);
+  }
+
+  function pinTimings(row, timings, tools) {
+    if (!row || !timings) return;
+    const pins = document.createElement("div");
+    pins.className = "pins";
+    const add = (cls, label, value) => {
+      if (value == null) return;
+      const s = document.createElement("span");
+      s.className = `pin ${cls}`;
+      s.innerHTML = `${label} <b></b>`;
+      s.querySelector("b").textContent = value;
+      pins.appendChild(s);
+    };
+    const heard = firstAudioAt ? firstAudioAt - turnSentAt : null;
+    const began = firstDeltaAt ? firstDeltaAt - turnSentAt : null;
+    add("pin--key", "Voice back in", heard != null ? `${secs(heard)} s` : null);
+    add("", "Speech to text", timings.stt_ms != null ? `${secs(timings.stt_ms)} s` : null);
+    add("", "Answer began", began != null ? `${secs(began)} s` : null);
+    if (tools && tools.length) add("pin--tools", "Checked", tools.map((t) => TOOL_NAMES[t] || t).join(", "));
+    row.appendChild(pins);
+    scrollTurns();
+    if (heard != null) {
+      heardTimes.push(heard);
+      const sorted = [...heardTimes].sort((a, b) => a - b);
+      const median = sorted[Math.floor((sorted.length - 1) / 2)];
+      els.liveStats.hidden = false;
+      els.liveStats.textContent = `In your call so far: AirGenie's voice came back a median of ${secs(median)} s after you finished, across ${heardTimes.length} ${heardTimes.length === 1 ? "turn" : "turns"}.`;
+    }
+  }
+
+  /* ---------------- playback: a gapless queue of WAV clips ---------------- */
+  const player = (() => {
+    let ctx = null, nextTime = 0, live = 0, chain = Promise.resolve(), gen = 0;
+    const sources = new Set();
+    return {
+      context() { return ctx || (ctx = new (window.AudioContext || window.webkitAudioContext)()); },
+      resume() { const c = this.context(); if (c.state === "suspended") c.resume(); },
+      active() { return live > 0; },
+      enqueue(buffer, onStart) {
+        const myGen = gen, c = this.context();
+        live++;
+        chain = chain.then(() => c.decodeAudioData(buffer)).then((audio) => {
+          if (myGen !== gen) { live--; return; }
+          const src = c.createBufferSource();
+          src.buffer = audio; src.connect(c.destination);
+          const at = Math.max(c.currentTime + 0.03, nextTime);
+          src.start(at); nextTime = at + audio.duration; sources.add(src);
+          if (onStart) setTimeout(onStart, Math.max(0, (at - c.currentTime) * 1000));
+          src.onended = () => { sources.delete(src); live--; render(); };
+        }).catch(() => { live--; render(); });
+        render();
+      },
+      stop() { gen++; sources.forEach((s) => { try { s.stop(); } catch (_) {} }); sources.clear(); live = 0; nextTime = 0; render(); },
+    };
+  })();
+
+  /* ---------------- microphone: capture at device rate, send 16 kHz int16 ---------------- */
+  const mic = (() => {
+    let stream = null, node = null, chunks = [], recording = false, rate = 48000;
+    const WORKLET = `class R extends AudioWorkletProcessor{process(i){const c=i[0]&&i[0][0];if(c)this.port.postMessage(c.slice(0));return true}}registerProcessor("rec",R);`;
+    async function ensure() {
+      if (node) return;
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error("insecure");
+      const ctx = player.context();
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      const src = ctx.createMediaStreamSource(stream);
+      rate = ctx.sampleRate;
+      const sink = ctx.createGain(); sink.gain.value = 0; sink.connect(ctx.destination);
+      if (ctx.audioWorklet) {
+        await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: "application/javascript" })));
+        node = new AudioWorkletNode(ctx, "rec");
+        node.port.onmessage = (e) => { if (recording) chunks.push(e.data); };
+      } else {
+        node = ctx.createScriptProcessor(4096, 1, 1);
+        node.onaudioprocess = (e) => { if (recording) chunks.push(new Float32Array(e.inputBuffer.getChannelData(0))); };
+      }
+      src.connect(node); node.connect(sink);
+    }
+    function toInt16At16k() {
+      const total = chunks.reduce((n, c) => n + c.length, 0);
+      const all = new Float32Array(total); let o = 0;
+      for (const c of chunks) { all.set(c, o); o += c.length; }
+      const ratio = rate / 16000, outLen = Math.floor(total / ratio), out = new Int16Array(outLen);
+      for (let i = 0; i < outLen; i++) {      // box-filter average over each output sample's window
+        const a = Math.floor(i * ratio), b = Math.min(total, Math.floor((i + 1) * ratio));
+        let s = 0; for (let j = a; j < b; j++) s += all[j];
+        const v = Math.max(-1, Math.min(1, s / Math.max(1, b - a)));
+        out[i] = v < 0 ? v * 32768 : v * 32767;
+      }
+      return out;
+    }
+    return {
+      async start() { await ensure(); chunks = []; recording = true; },
+      stop() { recording = false; const pcm = toInt16At16k(); chunks = []; return pcm; },
+      get recording() { return recording; },
+    };
+  })();
+
+  /* ---------------- socket ---------------- */
+  function connect() {
+    resetCall();
+    localState = "connecting"; render();
+    if (ws) { ws.onclose = null; ws.onmessage = null; ws.close(); }
+    const url = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`;
+    const sock = new WebSocket(url);
+    ws = sock;
+    sock.binaryType = "arraybuffer";
+    sock.onopen = () => {
+      if (pendingText) dropAudio = true;   // started from a sample question: skip the spoken greeting
+      sock.send(JSON.stringify({ type: "start" }));
+    };
+    sock.onmessage = (e) => (typeof e.data === "string" ? onMessage(JSON.parse(e.data)) : onAudio(e.data));
+    sock.onclose = () => {
+      if (ws !== sock) return;
+      const wasLive = serverState !== "ended" && serverState !== "busy";
+      ws = null; ready = false; localState = null;
+      if (mic.recording) mic.stop();
+      if (wasLive) { serverState = "dropped"; notice("The line dropped. Press Start call to try again."); }
+      render();
+    };
+  }
+
+  function send(obj) { if (ws && ws.readyState === 1) ws.send(typeof obj === "string" || obj instanceof ArrayBuffer ? obj : JSON.stringify(obj)); }
+
+  function beginTurn() {
+    currentAgent = null; firstAudioAt = 0; firstDeltaAt = 0; turnSentAt = performance.now();
+  }
+
+  function onMessage(m) {
+    switch (m.type) {
+      case "ready":
+        ready = true; localState = null;
+        currentAgent = null;
+        break;
+      case "status":
+        serverState = m.state;
+        if (m.state !== "speaking" && localState === "connecting") localState = null;
+        break;
+      case "transcript":
+        dropAudio = false;
+        if (m.text !== lastTyped) addTurn("caller", m.text);
+        lastTyped = null;
+        currentAgent = null;
+        agentRow();
+        break;
+      case "delta":
+        if (!firstDeltaAt && turnSentAt) firstDeltaAt = performance.now();
+        appendAgentText(m.text);
+        break;
+      case "audio":
+        pendingMeta = m;
+        if (m.filler) {
+          const row = agentRow();
+          if (!row.querySelector(".turn__filler")) {
+            const f = document.createElement("span"); f.className = "turn__filler"; f.textContent = `“${m.text}”`;
+            row.querySelector(".turn__body").prepend(f);
+          }
+        }
+        break;
+      case "turn_done":
+        if (!m.timings) {                        // the greeting
+          currentAgent = null;
+          if (pendingText) { const t = pendingText; pendingText = null; sendText(t); }
+        } else {
+          pinWhenHeard(currentAgent, m.timings, m.tools);
+        }
+        break;
+      case "nospeech":
+        notice("I didn't hear any speech. Tap, say your question, then tap again. If it keeps happening, check that this site can use your microphone.");
+        break;
+      case "error":
+        notice(m.message || "Something went wrong. Please try again.");
+        break;
+      case "busy":
+        serverState = "busy"; notice(m.message);
+        break;
+      case "summary":
+        showSummary(m.summary, m.notify);
+        break;
+      case "handoff_offer":
+        if (m.available) {
+          handoffState = "offered";
+          info("You can talk to a person now: tap “Talk to a person” and we'll ring the support team. AirGenie stays here when you're done.");
+        } else {
+          notice("The support team isn't taking calls right now, but your call summary still reaches them.");
+        }
+        break;
+      case "handoff_ringing":
+        handoffState = "ringing";
+        info(`We've sent your details to the support team and are ringing them now. Please hold (up to ${m.wait_s} s).`);
+        break;
+      case "handoff_live":
+        ringer.stop(); handoffState = "live"; player.stop(); goLive();
+        break;
+      case "handoff_result":
+        stopLive();
+        handoffState = "offered";
+        if (m.status === "completed") {
+          info(`Your call with the support team has ended (${m.duration_s < 60 ? `${m.duration_s} s` : `${Math.round(m.duration_s / 60)} min`}). You're back with AirGenie.`);
+        } else if (m.status === "caller ended" || m.status === "caller hung up") {
+          info("You stopped waiting for the support team. You're back with AirGenie.");
+        } else {
+          notice("Nobody from the support team could take the call just now. Your details have been passed on, and AirGenie is still here.");
+        }
+        break;
+    }
+    render();
+  }
+
+  function onAudio(buffer) {
+    if (handoffState === "live" && live) { live.play(buffer); return; }   // the support team's voice (raw PCM)
+    if (dropAudio) { pendingMeta = null; return; }
+    pendingMeta = null;
+    player.enqueue(buffer, () => { if (!firstAudioAt && turnSentAt) firstAudioAt = performance.now(); });
+  }
+
+  /* ---------------- actions ---------------- */
+  let lastTyped = null;
+
+  function sendText(text) {
+    text = (text || "").trim();
+    if (!text) return;
+    if (!ws) { pendingText = text; player.resume(); connect(); return; }
+    if (!ready) { pendingText = text; return; }
+    if (["thinking", "transcribing", "summarising"].includes(serverState)) {
+      notice("One question at a time. Wait for AirGenie to start answering, then ask the next one.");
+      return;
+    }
+    player.stop(); dropAudio = true;
+    addTurn("caller", text); lastTyped = text;
+    beginTurn();
+    send({ type: "text", text });
+  }
+
+  async function onTalk() {
+    player.resume();
+    const mode = els.talk.dataset.mode;
+    if (mode === "start") { connect(); return; }
+    if (mode === "busy") return;
+    if (mode === "recording") { finishRecording(); return; }
+    player.stop(); dropAudio = true;           // interrupt whatever is playing
+    try {
+      await mic.start();
+      localState = "recording"; render();
+    } catch (err) {
+      notice(err && err.message === "insecure"
+        ? "This page can't use the microphone over an insecure link. Open the https:// address, or type your question."
+        : "The microphone is blocked. Allow microphone access for this site (the icon in the address bar), or type your question below.");
+    }
+  }
+
+  function finishRecording() {
+    if (!mic.recording) return;
+    const pcm = mic.stop();
+    localState = null;
+    if (pcm.length < 16000 * 0.3) { notice("That was too short. Tap, say your question, then tap again."); render(); return; }
+    beginTurn();
+    serverState = "transcribing";
+    send(pcm.buffer);
+    render();
+  }
+
+  function showSummary(summary, wa) {
+    els.summary.hidden = false;
+    if (!summary) {
+      els.summaryNarrative.textContent = "The call ended before any question was asked, so there is nothing to summarise.";
+      els.waStatus.textContent = ""; els.waBody.hidden = true;
+    } else {
+      els.summaryNarrative.textContent = summary.narrative_summary;
+      els.waBody.hidden = !wa;
+      if (wa) {
+        const app = wa.channel === "whatsapp" ? "WhatsApp" : "Telegram";
+        els.waBody.textContent = wa.body;
+        els.waStatus.innerHTML = icon("chat") + "<span></span>";
+        els.waStatus.querySelector("span").textContent = wa.sent
+          ? `Sent to the demo team's ${app}:`
+          : (wa.error || "").includes("not configured")
+            ? `${app} isn't connected on this server right now. This is the message it would send:`
+            : (wa.error || "").includes("send limit")
+              ? `This demo has used up its ${app} messages. This is the message it would have sent:`
+              : `Couldn't reach ${app} just now. This is the message it would have sent:`;
+      }
+    }
+    els.summary.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  /* ---------------- talk to a person: browser <-> our server <-> the rep's browser ---------------- */
+  // Ringback while the support team is being rung: the Indian pattern, 400 Hz (made as 375 + 425 Hz, i.e. 400 Hz
+  // modulated at 25 Hz) on for 0.4 s, off 0.2 s, on 0.4 s, off 2 s. Starts once the hold message has played.
+  const ringer = (() => {
+    let timer = null, nodes = [];
+    function burst(ctx, at, length) {
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0, at);
+      g.gain.linearRampToValueAtTime(0.12, at + 0.02);
+      g.gain.setValueAtTime(0.12, at + length - 0.02);
+      g.gain.linearRampToValueAtTime(0, at + length);
+      g.connect(ctx.destination);
+      [375, 425].forEach((f) => {
+        const o = ctx.createOscillator(); o.frequency.value = f; o.connect(g);
+        o.start(at); o.stop(at + length); nodes.push(o);
+        o.onended = () => { nodes = nodes.filter((n) => n !== o); };
+      });
+    }
+    function cycle() {
+      const ctx = player.context(), t = ctx.currentTime + 0.05;
+      burst(ctx, t, 0.4); burst(ctx, t + 0.6, 0.4);
+    }
+    return {
+      start() { if (timer) return; cycle(); timer = setInterval(cycle, 3000); },
+      stop() {
+        clearInterval(timer); timer = null;
+        nodes.forEach((o) => { try { o.stop(); } catch (_) {} }); nodes = [];
+      },
+      get on() { return timer !== null; },
+    };
+  })();
+
+  function stopLive() {
+    ringer.stop();
+    if (live) { live.close(); live = null; }
+  }
+
+  async function goLive() {
+    try {
+      live = window.LiveAudio.create({ context: player.context(), onFrame: (b) => send(b) });
+      await live.startMic();
+      info("You're through to a person from the support team. Speak normally; tap “End the call with the team” when you're done.");
+    } catch (err) {
+      notice("Your microphone is blocked, so the support team can't hear you. Allow microphone access, or end the call with the team and type to AirGenie.");
+    }
+  }
+
+  function onHandoff() {
+    if (handoffState === "ringing" || handoffState === "live") { send({ type: "handoff_end" }); return; }
+    if (handoffState !== "offered") return;
+    player.stop(); dropAudio = false;   // the hold message and what follows must play
+    if (mic.recording) { mic.stop(); localState = null; }
+    handoffState = "requesting"; localState = null;
+    send({ type: "handoff_request" });
+    render();
+  }
+
+  function resetCall() {
+    stopLive(); handoffState = null;
+    player.stop();
+    els.turns.querySelectorAll(".turn").forEach((t) => t.remove());
+    els.empty.hidden = false; els.summary.hidden = true;
+    serverState = "offline"; ready = false; currentAgent = null; dropAudio = false; lastTyped = null;
+  }
+
+  els.talk.addEventListener("click", onTalk);
+  els.handoff.addEventListener("click", onHandoff);
+  els.hangup.addEventListener("click", () => { stopLive(); handoffState = null; player.stop(); if (mic.recording) mic.stop(); localState = null; send({ type: "end" }); serverState = "summarising"; render(); });
+  els.again.addEventListener("click", () => { player.resume(); connect(); });
+  els.form.addEventListener("submit", (e) => { e.preventDefault(); const t = els.input.value; els.input.value = ""; player.resume(); sendText(t); });
+  document.querySelectorAll("[data-q]").forEach((b) => b.addEventListener("click", () => {
+    player.resume();
+    if (b.classList.contains("tt__ask")) document.getElementById("try").scrollIntoView({ behavior: "smooth", block: "start" });
+    sendText(b.dataset.q);
+  }));
+
+  // Hold the space bar to talk (when not typing).
+  let spaceHeld = false;
+  const typing = (t) => t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
+  document.addEventListener("keydown", (e) => {
+    if (e.code !== "Space" || e.repeat || typing(e.target) || !ws || !ready) return;
+    if (!["talk"].includes(els.talk.dataset.mode)) return;
+    e.preventDefault(); spaceHeld = true; onTalk();
+  });
+  document.addEventListener("keyup", (e) => {
+    if (e.code !== "Space" || !spaceHeld) return;
+    e.preventDefault(); spaceHeld = false; finishRecording();
+  });
+  window.addEventListener("beforeunload", () => { if (ws) ws.close(); });
+
+  render();
+})();

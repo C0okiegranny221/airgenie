@@ -1,0 +1,86 @@
+"""One caller turn, shared by the text chat and the voice loop:
+caller details -> retrieval -> LLM (streamed, with tools) -> turn record."""
+import json
+import time
+
+from agent import summary as summary_mod
+from agent.session import CallSession
+from rag.retriever import build_query, retrieve
+from rag.tools import find_booking_in_speech, get_booking
+from reporting import log_entry, md_table, save_artifact
+
+
+def run_turn(session: CallSession, agent, text: str):
+    """Yield the agent's spoken text for one caller utterance. Call complete_turn() afterwards."""
+    t0 = time.perf_counter()
+    previous = session.previous_user_text
+    session.note_details(text)
+    extra, prefetched = _prefetch_booking(session, text)
+    t1 = time.perf_counter()
+    r = retrieve(text, previous, session.caller_details, language=session.language)
+    session.add_user_turn(text, r.chunks, build_query(text, previous, session.caller_details), extra, prefetched)
+    session.pending_latency = {"retrieval": round((time.perf_counter() - t0) * 1000),
+                               "retrieval_detail": {"prep": round((t1 - t0) * 1000), **r.timings_ms}}
+    yield from agent.respond(session)
+
+
+def _prefetch_booking(session: CallSession, text: str) -> tuple[str | None, list]:
+    """If the caller has given a demo PNR and its last name, look the booking up now (a few ms) and hand the
+    result to the model with the turn, so it can answer without a get_booking tool round (~1-3 s each)."""
+    found = find_booking_in_speech([t["user_text"] for t in session.turns] + [text])
+    if not found or found[0] in session.looked_up_pnrs:
+        return None, []
+    t0 = time.perf_counter()
+    out = get_booking(*found)
+    call = {"name": "get_booking", "input": {"pnr": found[0], "last_name": found[1]}, "is_error": False,
+            "output": out, "ms": round((time.perf_counter() - t0) * 1000, 1), "prefetched": True}
+    if not out.get("found"):
+        return None, []
+    session.looked_up_pnrs.add(found[0])
+    _remember_booking(session, [call])
+    return f"<booking_lookup>{json.dumps(out, ensure_ascii=False, separators=(',', ':'))}</booking_lookup>", [call]
+
+
+def complete_turn(session: CallSession, agent, extra_latency: dict | None = None) -> dict:
+    """Record the finished turn (text, tools, usage, latency) in the session and transcript."""
+    turn = agent.last_turn
+    latency = {**(extra_latency or {}), **session.pending_latency,
+               "llm_first_text": turn.latency_ms.get("first_text"), "llm_total": turn.latency_ms.get("total")}
+    _remember_booking(session, turn.tool_calls)
+    return session.finalize_turn(turn.text, latency, turn.usage, turn.stop_reason,
+                                 extra={"model": turn.model, "model_fallbacks": turn.fallbacks})
+
+
+def _remember_booking(session: CallSession, tool_calls: list[dict]) -> None:
+    """After a successful booking lookup, its facts become caller details (route type filters retrieval)."""
+    for call in tool_calls:
+        out = call.get("output") or {}
+        if call["name"] == "get_booking" and out.get("found"):
+            booking, seg = out["booking"], out["segments"][0]
+            session.caller_details.update({
+                "pnr": booking["pnr"], "route_type": seg["route_type"], "product": booking["product"],
+                "payment_mode": booking["payment_mode"], "flight": f"{seg['flight_no']} {seg['from']}-{seg['to']}",
+                "flight_status": seg["status"],
+            })
+
+
+def end_call(session: CallSession, reason: str) -> dict | None:
+    """Summarise the call and copy transcript + summary into the report."""
+    if not session.turns:
+        return None
+    try:
+        summary = summary_mod.generate(session)
+    except Exception as e:  # keep the transcript even if the summary fails
+        summary = None
+        print(f"[summary failed: {type(e).__name__}: {e}]")
+    files = [save_artifact("calls", f"{session.call_id}_transcript", session.transcript_path.read_text(), "jsonl")]
+    if summary:
+        files.append(save_artifact("calls", f"{session.call_id}_summary", (session.dir / "summary.md").read_text()))
+        files.append(save_artifact("calls", f"{session.call_id}_summary", summary))
+    rows = [{"turn": t["turn"], "caller": t["user_text"][:70], "tools": ", ".join(c["name"] for c in t["tool_calls"]) or "-",
+             "retrieval_ms": t["latency_ms"].get("retrieval"), "first_text_ms": t["latency_ms"].get("llm_first_text"),
+             "cache_read": t["usage"].get("cache_read_input_tokens")} for t in session.turns]
+    check = "" if not summary else f"\n\nSummary figure check: {'passed' if summary['validation']['passed'] else 'FAILED'}."
+    log_entry("calls", f"Call {session.call_id} ({session.mode}, {len(session.turns)} turns, ended: {reason})",
+              md_table(rows) + check, files)
+    return summary

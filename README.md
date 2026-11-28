@@ -1,0 +1,146 @@
+# AirGenie
+
+**A voice agent for Indian air travellers that you talk to in Hindi, English or Hinglish.** Ask about baggage,
+refunds, delays, cancellations or denied boarding, and AirGenie answers out loud, from the actual policy
+documents. It can look up a booking by PNR, hand you over to a person when you ask for one, and send the team a
+summary of every call.
+
+**Live demo:** https://ungreased-finale-unguarded.ngrok-free.dev (running until 3 December 2026; on ngrok's free
+plan, click **Visit Site** once)
+
+> An independent proof of concept built for the Whispr hackathon from public IndiGo and DGCA documents. It is not
+> affiliated with or endorsed by IndiGo. The bookings are fictional and nothing can be changed.
+
+<!-- Screenshots (desktop site, live call with timings, mobile call, support desk) go here. -->
+
+## Try it
+
+1. Open the link and press **Start call**, or tap one of the sample questions.
+2. Speak (tap to talk, tap again when done) or type. Try a Hinglish question such as
+   *"Meri flight teen ghante late hai, mujhe kya milega?"*
+3. Give a demo booking: *"My PNR is P5V1CJ, last name Das. I was denied boarding. What do I get?"*
+
+   | PNR | Last name | Situation |
+   |---|---|---|
+   | K7Q2PX | Mehta | On time, booked on the website |
+   | M4D8RT | Sharma | Delayed 3 h 10 min |
+   | Z9F3LW | Qureshi | International flight cancelled with under 24 h notice |
+   | T2H6NB | Iyer | Travelling with an infant, booked recently |
+   | P5V1CJ | Das | Denied boarding (overbooked) |
+
+4. Ask for a person (*"Can I talk to someone from customer support?"*) and tap **Talk to a person**.
+5. Hang up to get the call summary.
+
+Every reply shows how long it took: when the voice came back, and when the answer began.
+
+## What it does
+
+- **Bilingual voice.** A Whisper model fine-tuned for Hinglish writes what you say in Roman script. Replies to
+  Hinglish callers are written in Devanagari and spoken by a Hindi voice; English callers get an English voice.
+- **Grounded answers.** Hybrid search (keyword plus meaning) over five public policy documents. Every fee, weight
+  or deadline comes from a retrieved passage or from a policy table whose figures are quoted word for word from the
+  source. Nine tools compute entitlements (delay meals, cancellation and denied-boarding compensation, refund
+  timelines) from the booking's facts, so the model never does the arithmetic.
+- **Fast enough to feel like a call.** Answers are spoken sentence by sentence while the rest is still being
+  written. If the model hasn't started after about 1.2 s, AirGenie says "one moment" in your language. A PNR and
+  last name are looked up before the model is even asked, which saves a tool round trip.
+- **Talk to a person.** When you ask for one (or AirGenie can't help), a support team member gets a Telegram
+  briefing: the booking details, what was asked, unresolved points, next steps and your mood so far, plus a one-time
+  link. You hear a hold message and ringback; they tap the link on their phone, press Answer, and you talk
+  through the browser. The audio is relayed by the server, so no phone network is needed.
+- **Call summaries.** When you hang up, a structured summary (questions, answers, sources, unresolved items,
+  follow-ups, sentiment) is written, every figure in it is checked against what was actually said, and it is sent
+  to the team on Telegram.
+
+## How it works
+
+```
+browser mic ──► push-to-talk, 16 kHz ──► speech check (Silero VAD) ──► Hinglish Whisper (local)
+   ──► language + caller details (PNR, route, fare, delay) ──► booking prefetch
+   ──► hybrid retrieval: LanceDB BM25 + bge-m3 vectors, RRF, English rerank (local, CPU)
+   ──► Gemini 3.5 Flash-Lite, streamed, with policy and booking tools (cloud; Flash as fallback)
+   ──► sentence splitter ──► Kokoro TTS, Hindi or English voice (local) ──► browser speaker
+
+"Talk to a person": Telegram briefing + one-time link ──► rep opens /rep.html ──► server relays 16 kHz PCM both ways
+hang up: structured summary ──► figure check ──► Telegram
+```
+
+Everything except the language model runs locally on one MacBook (Apple Silicon); the web server, speech models
+and search share it, with one lock so concurrent calls take turns on the GPU.
+
+## Measured
+
+From the project's test runs (16 Oct and 28 Nov 2026). Speech figures use synthetic voices.
+
+| | Result |
+|---|---|
+| Words misheard (word error rate) | 2.2% English, 3.4% Hinglish |
+| Answers judged correct | 30 of 32 (2 partly right, none wrong) |
+| Right passage in the top 4 | 18 of 20 English, 10 of 12 Hinglish |
+| Speech to text | about 0.9-1.9 s per utterance |
+| Speech synthesis | about 0.65 s per sentence |
+| Booking question, end of speech to answer audio | 3.2 s (was 10.1 s before the booking prefetch) |
+
+The language model is the slowest and most variable step: on the free tier its first words take anywhere from
+about 1.5 s to over 10 s depending on load.
+
+## Run it yourself
+
+Requirements: macOS on Apple Silicon, Python 3.11, [`uv`](https://docs.astral.sh/uv/), `brew install espeak-ng`,
+and a free Gemini API key from aistudio.google.com. The first run downloads about 5 GB of models.
+
+```bash
+uv sync
+cp .env.example .env                       # add GEMINI_API_KEY
+.venv/bin/python -m ingest.run_all --fetch # download the policy documents, build the index and tables
+.venv/bin/python server.py                 # web demo on http://127.0.0.1:8080
+```
+
+Other ways in:
+
+```bash
+.venv/bin/python chat.py          # a call in the terminal, typed
+.venv/bin/python main.py          # a voice call on the laptop mic and speakers (push-to-talk; --vad for hands-free)
+.venv/bin/python -m pytest        # unit tests: no network, no API key
+```
+
+To make the web demo public, put a tunnel in front of port 8080 (e.g. `ngrok http 8080`) and set `PUBLIC_URL`.
+
+### Settings (`.env`)
+
+| Setting | What it does |
+|---|---|
+| `PROVIDER`, `MODEL` | `gemini` (default, Flash-Lite), `groq` or `claude`; `MODEL` overrides the provider's default |
+| `GEMINI_API_KEY` / `GROQ_API_KEY` / `ANTHROPIC_API_KEY` | Key for the chosen provider |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Where call summaries and "talk to a person" briefings go. Create a bot with @BotFather, message it once, then run `.venv/bin/python -m notify.telegram --setup` |
+| `PUBLIC_URL` | The public address of the demo; needed for the support desk's join links |
+| `HANDOFF_MAX_SECONDS` | Longest call with a person (default 600) |
+| `STT_ENGINE` | `hinglish` (default) or `english` |
+| `TTS_VOICE_HINDI`, `TTS_VOICE` | Kokoro voices for Hindi and English replies |
+| `EMBED_DEVICE` | `cpu` (default; steadier) or `mps` for the search models |
+
+## Code map
+
+| Path | What it does |
+|---|---|
+| `server.py` | Web server: one WebSocket per call, streaming speech in and out, the support desk relay |
+| `web/` | The site (`index.html`, `app.js`), live audio (`live-audio.js`) and the support desk page (`rep.html`) |
+| `agent/` | Call memory, prompts, the LLM loops with tools, booking prefetch, caller details, call summary |
+| `rag/` | Hybrid retrieval and the policy and booking tools |
+| `voice/` | Whisper STT, Kokoro TTS, Silero VAD, sentence splitter |
+| `handoff.py` | "Talk to a person": detection, the one-rep desk, Telegram briefing |
+| `notify/` | Telegram (and optional WhatsApp) messages |
+| `ingest/` | Source documents to sections, chunks, the search index and the policy tables |
+| `data/tables/`, `data/mock/` | Policy figures with source quotes; the fictional demo bookings |
+| `eval/`, `tests/` | Retrieval, voice and answer evaluations; unit and integration tests |
+
+## Limitations
+
+- Sources: DGCA CAR Section 3 Series M Part IV and IndiGo's Conditions of Carriage, passenger-rights notices and
+  baggage policy, as retrieved on 16 October 2026. Change and cancellation fee amounts and per-kg excess baggage
+  rates are not in those documents. The policy tables are checked against the source text automatically but still
+  need human review.
+- The free Gemini tier is rate-limited, and its speed varies with load.
+- One support rep at a time; a second caller asking for a person hears that the team is busy.
+- Code-mixed speech quality has been checked by ear on a limited set of samples.
+- Don't send real customer data through a free LLM tier.

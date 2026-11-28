@@ -1,0 +1,26 @@
+/* The support desk page, opened on the rep's phone from the Telegram link. Builds on styles.css. */
+.desk { display: grid; gap: var(--space-5); max-width: 34rem; margin: 0 auto; padding: var(--space-5) var(--space-4) var(--space-8); }
+.desk__actions { display: grid; gap: var(--space-3); }
+.desk__tip { font-size: .9rem; color: var(--ink-soft); }
+.plate--talk { background: var(--ink); color: var(--yellow); }
+.plate--talk[aria-pressed="true"] { background: var(--paper); color: var(--live-deep); border-color: var(--live); }
+.signal__timer { margin-left: auto; font-weight: 800; font-size: 1.4rem; font-variant-numeric: tabular-nums; }
+.signal[data-state="person"] .signal__glyph { animation: pulse 1.6s var(--ease-out) infinite; }
+
+.brief { display: grid; gap: var(--space-4); padding: var(--space-5); background: var(--yellow); border: var(--rule) solid var(--ink); border-radius: var(--radius); }
+.brief__title { display: grid; font-size: 1.6rem; line-height: 1.15; font-weight: 800; font-stretch: 112%; }
+.brief__title [lang="hi"] { font-weight: 700; font-size: .85em; }
+.brief__meta { color: var(--on-yellow-soft); font-weight: 600; }
+.brief__facts { display: grid; grid-template-columns: auto 1fr; gap: var(--space-1) var(--space-4); margin: 0; }
+.brief__facts dt { font-size: .8rem; font-weight: 800; text-transform: uppercase; letter-spacing: .05em; color: var(--on-yellow-soft); align-self: center; }
+.brief__facts dd { font-weight: 700; font-variant-numeric: tabular-nums; }
+.brief__summary { display: grid; gap: var(--space-3); }
+.brief__summary h2 { font-size: .8rem; font-weight: 800; text-transform: uppercase; letter-spacing: .05em; color: var(--on-yellow-soft); margin-bottom: var(--space-1); }
+.brief__summary ul { display: grid; gap: var(--space-1); padding-left: 1.1em; list-style: disc; }
+.brief__summary p, .brief__summary li { font-size: 1rem; }
+.brief__pending { font-style: italic; color: var(--on-yellow-soft); }
+.brief__sentiment { justify-self: start; padding: .15rem .6rem; border-radius: 999px; background: var(--ink); color: var(--yellow); font-weight: 700; font-size: .9rem; }
+.brief__turns { display: grid; gap: var(--space-3); }
+.brief__turns li { display: grid; gap: var(--space-1); padding: var(--space-3); background: var(--paper); border: 2px solid var(--ink); border-radius: 8px; }
+.brief__turns b { font-size: .8rem; text-transform: uppercase; letter-spacing: .05em; }
+.brief__empty { color: var(--on-yellow-soft); }
