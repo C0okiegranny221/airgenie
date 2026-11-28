@@ -56,7 +56,9 @@
     if (!ws || ["offline", "dropped", "busy", "ended"].includes(state)) {
       mode = "start"; label = ["कॉल शुरू करें", "Start call", "phone"];
     } else if (state.startsWith("handoff_")) {
-      mode = "busy"; label = ["एजेंट से बात", "Talking to the support team", "person"];
+      mode = "busy";
+      label = handoffState === "live" ? ["एजेंट से बात", "Talking to the support team", "person"]
+        : ["रुकिए", "Waiting for the support team", "dots"];
     } else if (state === "recording") {
       mode = "recording"; label = ["भेजिए", "Tap to send", "send"];
     } else if (state === "speaking" || state === "idle") {
@@ -75,7 +77,7 @@
     const onLine = handoffState === "ringing" || handoffState === "live";
     els.handoff.dataset.mode = onLine ? "live" : "offer";
     els.handoff.setAttribute("aria-disabled", handoffState === "requesting" ? "true" : "false");
-    els.handoffHi.textContent = onLine ? "एजेंट कॉल खत्म करें" : "एजेंट से बात करें";
+    els.handoffHi.textContent = handoffState === "ringing" ? "इंतज़ार बंद करें" : onLine ? "एजेंट कॉल खत्म करें" : "एजेंट से बात करें";
     els.handoffEn.textContent = handoffState === "ringing" ? "Stop waiting" : onLine ? "End the call with the team" : "Talk to a person";
   }
 

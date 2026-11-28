@@ -11,7 +11,25 @@ plan, click **Visit Site** once)
 > An independent proof of concept built for the Whispr hackathon from public IndiGo and DGCA documents. It is not
 > affiliated with or endorsed by IndiGo. The bookings are fictional and nothing can be changed.
 
-<!-- Screenshots (desktop site, live call with timings, mobile call, support desk) go here. -->
+![The AirGenie site: a bilingual name board with the live call console below it](docs/screenshots/desktop-home.png)
+
+A live call: a Hinglish question, then a booking lookup. Each reply shows when the voice came back and when the
+answer began, plus which policy tools it checked.
+
+![A call in progress, with timing pins under each reply](docs/screenshots/desktop-call.png)
+
+<table>
+  <tr>
+    <td width="33%"><img src="docs/screenshots/mobile-call.png" alt="AirGenie answering on a phone"></td>
+    <td width="33%"><img src="docs/screenshots/mobile-handoff.png" alt="The caller ringing the support team after asking for a person"></td>
+    <td width="33%"><img src="docs/screenshots/mobile-rep-desk.png" alt="The support desk page with the caller's briefing and a summary of the call so far"></td>
+  </tr>
+  <tr>
+    <td>On a phone: answers are spoken and shown, with timings.</td>
+    <td>Asking for a person: a hold message, then ringback while the support team is called.</td>
+    <td>The support team's desk page (sample briefing): who's calling, what was asked, next steps and the caller's mood, then Answer.</td>
+  </tr>
+</table>
 
 ## Try it
 
