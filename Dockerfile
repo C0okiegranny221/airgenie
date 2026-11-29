@@ -2,7 +2,7 @@
 #
 # The project runs unchanged inside the container. Linux, CPU only (Docker can't use the Apple GPU), so spoken
 # questions are slow to transcribe; typed questions are not. Speech and search models (~5 GB) download on first
-# start into the `models` volume (see compose.yaml).
+# start into the `models` volume (see docker-compose.yml).
 FROM python:3.11-slim-bookworm
 
 # espeak-ng: Kokoro TTS phonemes. libsndfile1: soundfile. libportaudio2: lets `sounddevice` import (only main.py
@@ -39,7 +39,8 @@ ENV HF_HOME=/models/huggingface \
     REPORT=0
 EXPOSE 8080
 
-# Warm-up (loading the models) takes a while: ~1 min with models cached, much longer on the first start.
+# The web server answers at once; the models load in the background (~1 min when cached, much longer on the first
+# start), and /api/health reports "ready": true when calls can start.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=600s --retries=3 \
   CMD curl -fs http://localhost:8080/api/health || exit 1
 

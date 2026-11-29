@@ -14,7 +14,7 @@ always run through `.venv/bin/python`.
 ```bash
 uv sync                                      # install (macOS Apple Silicon; also needs `brew install espeak-ng`)
 .venv/bin/python -m ingest.run_all [--fetch] # build data/processed, data/lancedb, data/policy.db (PDFs are gitignored)
-.venv/bin/python server.py                   # web demo on :8080 (PORT env); ~30-110 s model warm-up before /api/health says ready
+.venv/bin/python server.py                   # web demo on :8080 (PORT env); listens at once; models warm up in the background (~30-110 s) and calls are refused until /api/health says ready; starts without an API key too (calls then say it's missing)
 .venv/bin/python chat.py                     # typed call in the terminal
 .venv/bin/python main.py [--vad]             # voice call on the laptop mic/speakers
 .venv/bin/python -m pytest                   # all tests: offline, no API key needed
@@ -92,7 +92,7 @@ the handover relay is driven end to end through `server.app` with FastAPI's Test
 ## Operating notes
 
 - The live demo runs on the developer's Mac behind ngrok (`PUBLIC_URL` in `.env`). Restarting `server.py` drops
-  active calls, and the public link errors until warm-up finishes.
+  active calls; the page loads at once, but calls say "still loading" until warm-up finishes.
 - The server log contains binary progress-bar bytes: read it with `grep -a`.
 - The Gemini free tier is rate-limited per day. Heavy testing can exhaust Flash, and then everything runs on
   Flash-Lite.

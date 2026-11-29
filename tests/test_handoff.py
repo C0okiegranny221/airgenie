@@ -65,6 +65,7 @@ def app(tmp_path, monkeypatch):
 
     monkeypatch.setattr(server.Call, "__init__", init)
     monkeypatch.setattr(server, "_desk", handoff.Desk())
+    monkeypatch.setattr(server, "_unavailable", lambda: None)  # no warm-up here (no lifespan): take calls anyway
     from fastapi.testclient import TestClient
 
     return TestClient(server.app), links, server
@@ -170,3 +171,22 @@ def test_briefing_pending_then_with_summary(tmp_path, monkeypatch):
     assert data["asked"][0]["q"] == "What compensation do I get?" and data["next_steps"] == ["Help rebook the passenger"]
     assert data["sentiment"] == "frustrated → calmer"
     assert handoff.briefing_data(s)["summary"] is None
+
+
+def test_calls_are_turned_away_without_a_key_or_before_warm_up(monkeypatch):
+    """The page must open without GEMINI_API_KEY (judges run without one); a call then says what's missing."""
+    import server
+    from fastapi.testclient import TestClient
+
+    client = TestClient(server.app)
+    monkeypatch.setattr(server.CONFIG.__class__, "api_key", lambda self: None)
+    assert client.get("/").status_code == 200
+    assert "key not set" in client.get("/api/health").json()["problem"]
+    with client.websocket_connect("/ws") as ws:
+        m = ws.receive_json()
+    assert m["type"] == "unavailable" and "GEMINI_API_KEY" in m["message"]
+
+    monkeypatch.setattr(server.CONFIG.__class__, "api_key", lambda self: "test-key")
+    monkeypatch.setattr(server, "_cache", {})
+    with client.websocket_connect("/ws") as ws:
+        assert "still loading" in ws.receive_json()["message"]

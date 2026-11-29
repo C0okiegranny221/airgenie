@@ -26,6 +26,7 @@
     ended: ["कॉल खत्म", "Call ended. Your summary is below.", "phone"],
     dropped: ["लाइन कट गई", "The line dropped. Start a new call.", "hang"],
     busy: ["सभी लाइनें व्यस्त हैं", "All demo lines are busy. Try again in a minute.", "hang"],
+    unavailable: ["अभी उपलब्ध नहीं", "AirGenie can't take calls yet. See the notice.", "hang"],
     handoff_requesting: ["एजेंट से जोड़ रहे हैं", "Putting you through to the support team.", "person"],
     handoff_ringing: ["एजेंट को बुला रहे हैं", "Ringing the support team. Please hold.", "person"],
     handoff_live: ["एजेंट लाइन पर", "You're talking to a person from the support team.", "person"],
@@ -53,7 +54,7 @@
     els.signal.querySelector("use").setAttribute("href", `#i-${glyph}`);
 
     let mode, label;
-    if (!ws || ["offline", "dropped", "busy", "ended"].includes(state)) {
+    if (!ws || ["offline", "dropped", "busy", "unavailable", "ended"].includes(state)) {
       mode = "start"; label = ["कॉल शुरू करें", "Start call", "phone"];
     } else if (state.startsWith("handoff_")) {
       mode = "busy";
@@ -70,7 +71,7 @@
     els.talk.setAttribute("aria-disabled", mode === "busy" ? "true" : "false");
     els.talkHi.textContent = label[0]; els.talkEn.textContent = label[1];
     els.talk.querySelector("use").setAttribute("href", `#i-${label[2]}`);
-    els.hangup.hidden = !ws || !ready || ["ended", "summarising", "dropped", "busy"].includes(state);
+    els.hangup.hidden = !ws || !ready || ["ended", "summarising", "dropped", "busy", "unavailable"].includes(state);
     if (handoffState === "ringing" && !playing && !ringer.on) ringer.start();
     if (handoffState !== "ringing" && ringer.on) ringer.stop();
     els.handoff.hidden = !handoffState || !ws || ["ended", "summarising", "dropped"].includes(state);
@@ -246,7 +247,7 @@
     sock.onmessage = (e) => (typeof e.data === "string" ? onMessage(JSON.parse(e.data)) : onAudio(e.data));
     sock.onclose = () => {
       if (ws !== sock) return;
-      const wasLive = serverState !== "ended" && serverState !== "busy";
+      const wasLive = !["ended", "busy", "unavailable"].includes(serverState);
       ws = null; ready = false; localState = null;
       if (mic.recording) mic.stop();
       if (wasLive) { serverState = "dropped"; notice("The line dropped. Press Start call to try again."); }
@@ -307,6 +308,9 @@
         break;
       case "busy":
         serverState = "busy"; notice(m.message);
+        break;
+      case "unavailable":                     // no API key, or models still loading
+        serverState = "unavailable"; pendingText = null; notice(m.message);
         break;
       case "summary":
         showSummary(m.summary, m.notify);

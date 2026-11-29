@@ -37,7 +37,7 @@ from agent.llm import make_agent
 from agent.pipeline import complete_turn, end_call, run_turn
 from agent.prompts import GREETING, farewell
 from agent.session import CallSession
-from config import CONFIG, ROOT, require_api_key
+from config import CONFIG, ROOT
 from gpu import LOCK
 import handoff
 import notify
@@ -101,10 +101,42 @@ def _warm() -> None:
           f"summaries -> {notify.channel() or 'nowhere (not configured)'}]")
 
 
+_warm_error: str | None = None
+
+
+def _warm_in_background() -> None:
+    """Load the models after the web server is already listening, so the page opens at once (on a first Docker
+    start the models are still downloading). Calls are turned away with a "still loading" message until then."""
+    global _warm_error
+    try:
+        _warm()
+    except Exception as e:
+        _warm_error = f"{type(e).__name__}: {e}"
+        import traceback
+        traceback.print_exc()
+        print(f"[warm-up FAILED: {_warm_error}]", flush=True)
+
+
+def _unavailable() -> str | None:
+    """Why calls can't start yet, or None when they can."""
+    if not CONFIG.api_key():
+        key = CONFIG.provider_info["key_env"]
+        return (f"Gemini key not set: add {key} to the .env file and restart the server." if CONFIG.provider == "gemini"
+                else f"API key not set: add {key} to the .env file and restart the server (PROVIDER={CONFIG.provider}).")
+    if _warm_error:
+        return "The voice and search models failed to load, so calls can't start. Check the server log."
+    if "greeting" not in _cache:
+        return ("AirGenie is still loading its speech and search models. The first start downloads about 5 GB, "
+                "so this can take several minutes. Try again shortly.")
+    return None
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    require_api_key()
-    await asyncio.to_thread(_warm)
+    if not CONFIG.api_key():
+        print(f"[warning] {CONFIG.provider_info['key_env']} is not set (PROVIDER={CONFIG.provider}): the page will "
+              f"load, but calls will say the key is missing. Copy .env.example to .env and add it.", flush=True)
+    threading.Thread(target=_warm_in_background, name="warm-up", daemon=True).start()
     yield
 
 
@@ -115,7 +147,8 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
 def health():
     return JSONResponse({"ok": True, "provider": CONFIG.provider, "model": CONFIG.model,
                          "summaries": notify.channel(), "handoff": handoff.enabled(),
-                         "ready": "greeting" in _cache})
+                         "ready": "greeting" in _cache, "key_set": bool(CONFIG.api_key()),
+                         "problem": _unavailable()})
 
 
 class Call:
@@ -394,6 +427,10 @@ async def _finish_in_background(call: "Call") -> None:
 @app.websocket("/ws")
 async def ws_call(ws: WebSocket):
     await ws.accept()
+    if problem := _unavailable():
+        await ws.send_text(json.dumps({"type": "unavailable", "message": problem}))
+        await ws.close()
+        return
     if not _active.acquire(blocking=False):
         await ws.send_text(json.dumps({"type": "busy", "message": "All demo lines are busy. Please try again in a minute."}))
         await ws.close()

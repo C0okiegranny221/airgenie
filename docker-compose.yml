@@ -1,0 +1,21 @@
+# docker compose up --build    ->  http://localhost:8080
+#
+# A .env next to this file is optional: without one the site still opens, and a call says the Gemini key is not
+# set. Add GEMINI_API_KEY to .env (copy .env.example) to take calls. Telegram summaries and "Talk to a person"
+# switch on only if TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID and PUBLIC_URL are set too.
+services:
+  airgenie:
+    build: .
+    image: airgenie
+    ports:
+      - "${AIRGENIE_PORT:-8080}:8080"
+    env_file:
+      - path: .env
+        required: false         # start without a .env too (needs Docker Compose 2.24 or newer)
+    volumes:
+      - models:/models          # speech and search models (~5 GB), downloaded once
+      - ./calls:/app/calls      # call transcripts and summaries, kept on your machine
+    restart: unless-stopped
+
+volumes:
+  models:

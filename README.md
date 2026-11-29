@@ -109,11 +109,13 @@ The quickest way to run your own copy, on any machine with [Docker](https://docs
 ```bash
 git clone https://github.com/C0okiegranny221/airgenie.git && cd airgenie
 cp .env.example .env        # then add your free GEMINI_API_KEY from aistudio.google.com
-docker compose up --build   # open http://localhost:8080 once the logs say "server ready"
+docker compose up --build   # then open http://localhost:8080
 ```
 
-- The first start downloads about 5 GB of speech and search models into a Docker volume, so it takes a while.
-  Later starts take about a minute.
+- The site opens straight away. The first start then downloads about 5 GB of speech and search models into a
+  Docker volume, so calls only work once the logs say "server ready". Until then, Start call says the models are
+  still loading. Later starts take about a minute.
+- The `.env` file is optional. Without it everything still starts, and Start call says the Gemini key is not set.
 - The search index is included in the repo, so there is nothing else to build.
 - Spoken questions are slow in Docker (see below); typed questions are not. For full-speed voice, use the live demo
   or run it natively on a Mac.
