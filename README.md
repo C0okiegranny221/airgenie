@@ -8,6 +8,8 @@ summary of every call.
 **Live demo:** https://ungreased-finale-unguarded.ngrok-free.dev (running until 3 December 2026; on ngrok's free
 plan, click **Visit Site** once)
 
+**Demo video:** https://www.youtube.com/watch?v=ELr3b5UEUgo
+
 > An independent proof of concept built for the Whispr hackathon from public IndiGo and DGCA documents. It is not
 > affiliated with or endorsed by IndiGo. The bookings are fictional and nothing can be changed.
 
