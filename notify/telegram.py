@@ -17,13 +17,21 @@ from notify.text import format_summary
 API = "https://api.telegram.org/bot{token}/{method}"
 
 
-def _settings() -> dict | None:
-    token, chat = os.getenv("TELEGRAM_BOT_TOKEN", "").strip(), os.getenv("TELEGRAM_CHAT_ID", "").strip()
+def _settings(department: str | None = None) -> dict | None:
+    """Bot token and chat. A department can have its own bot and/or chat (TELEGRAM_BOT_TOKEN_REFUNDS,
+    TELEGRAM_CHAT_ID_REFUNDS, ...: the department id in capitals); anything not set falls back to the defaults."""
+    def env(name: str) -> str:
+        if department:
+            if v := os.getenv(f"{name}_{department.upper()}", "").strip():
+                return v
+        return os.getenv(name, "").strip()
+
+    token, chat = env("TELEGRAM_BOT_TOKEN"), env("TELEGRAM_CHAT_ID")
     return {"token": token, "chat": chat} if token and chat else None
 
 
-def enabled() -> bool:
-    return _settings() is not None
+def enabled(department: str | None = None) -> bool:
+    return _settings(department) is not None
 
 
 def _call(token: str, method: str, **data) -> dict:
@@ -34,9 +42,10 @@ def _call(token: str, method: str, **data) -> dict:
     return body["result"]
 
 
-def send_html(text: str) -> int | None:
-    """Send one HTML-formatted message to the configured chat; returns its message id (None on failure)."""
-    s = _settings()
+def send_html(text: str, department: str | None = None) -> int | None:
+    """Send one HTML-formatted message to the configured chat (the department's, if it has one); returns its
+    message id (None on failure)."""
+    s = _settings(department)
     if s is None:
         return None
     try:
@@ -46,9 +55,9 @@ def send_html(text: str) -> int | None:
         return None
 
 
-def edit_html(message_id: int, text: str) -> bool:
+def edit_html(message_id: int, text: str, department: str | None = None) -> bool:
     """Replace the text of a message sent earlier (e.g. to add a summary once it is ready). Never raises."""
-    s = _settings()
+    s = _settings(department)
     if s is None or not message_id:
         return False
     try:

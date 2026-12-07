@@ -122,7 +122,7 @@ class ClaudeAgent:
             results, calls = [], []
             for block in tool_uses:
                 t_tool = time.perf_counter()
-                output, is_error = run_tool(block.name, block.input if isinstance(block.input, dict) else {})
+                output, is_error = run_tool(block.name, block.input if isinstance(block.input, dict) else {}, session)
                 calls.append({"name": block.name, "input": block.input, "is_error": is_error,
                               "output": json.loads(output), "ms": round((time.perf_counter() - t_tool) * 1000, 1)})
                 results.append({"type": "tool_result", "tool_use_id": block.id, "content": output, "is_error": is_error})

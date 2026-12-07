@@ -12,6 +12,9 @@
     summary: $("summary"), summaryNarrative: $("summary-narrative"),
     waStatus: $("summary-wa-status"), waBody: $("summary-wa-body"), again: $("again"),
     liveStats: $("live-stats"),
+    elderly: $("elderly"), repeat: $("repeat"), callbackInstead: $("callback-instead"),
+    callback: $("callback"), callbackTeam: $("callback-team"), callbackPhone: $("callback-phone"),
+    callbackWhen: $("callback-when"), callbackNo: $("callback-no"),
   };
 
   const SIGNS = {
@@ -39,6 +42,7 @@
   let handoffState = null, live = null;   // handoffState: offered | requesting | ringing | live
   let pendingText = null, pendingMeta = null, dropAudio = false;
   let currentAgent = null, turnSentAt = 0, firstAudioAt = 0, firstDeltaAt = 0, heardTimes = [];
+  let elderly = false, hasReply = false, callbackOpen = false;
 
   /* ---------------- UI helpers ---------------- */
   function icon(name) { return `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`; }
@@ -80,6 +84,17 @@
     els.handoff.setAttribute("aria-disabled", handoffState === "requesting" ? "true" : "false");
     els.handoffHi.textContent = handoffState === "ringing" ? "इंतज़ार बंद करें" : onLine ? "एजेंट कॉल खत्म करें" : "एजेंट से बात करें";
     els.handoffEn.textContent = handoffState === "ringing" ? "Stop waiting" : onLine ? "End the call with the team" : "Talk to a person";
+    els.callbackInstead.hidden = handoffState !== "ringing";
+    els.callback.hidden = !callbackOpen || !ws || ["ended", "summarising", "dropped"].includes(state);
+    els.repeat.hidden = !ws || !ready || !hasReply || inHandoff || !["idle", "speaking"].includes(state);
+    els.elderly.setAttribute("aria-pressed", String(elderly));
+    document.body.classList.toggle("is-elderly", elderly);
+  }
+
+  function setElderly(on, tell) {
+    elderly = on;
+    if (tell) send({ type: "elderly", on });
+    render();
   }
 
   function scrollTurns() { els.turns.scrollTop = els.turns.scrollHeight; }
@@ -242,7 +257,7 @@
     sock.binaryType = "arraybuffer";
     sock.onopen = () => {
       if (pendingText) dropAudio = true;   // started from a sample question: skip the spoken greeting
-      sock.send(JSON.stringify({ type: "start" }));
+      sock.send(JSON.stringify({ type: "start", elderly }));
     };
     sock.onmessage = (e) => (typeof e.data === "string" ? onMessage(JSON.parse(e.data)) : onAudio(e.data));
     sock.onclose = () => {
@@ -293,7 +308,8 @@
         }
         break;
       case "turn_done":
-        if (!m.timings) {                        // the greeting
+        hasReply = hasReply || !!m.timings || m.model === "repeat (no LLM call)";
+        if (!m.timings) {                        // the greeting, or a repeat
           currentAgent = null;
           if (pendingText) { const t = pendingText; pendingText = null; sendText(t); }
         } else {
@@ -316,19 +332,31 @@
         showSummary(m.summary, m.notify);
         break;
       case "handoff_offer":
-        if (m.available) {
-          handoffState = "offered";
-          info("You can talk to a person now: tap “Talk to a person” and we'll ring the support team. AirGenie stays here when you're done.");
-        } else {
-          notice("The support team isn't taking calls right now, but your call summary still reaches them.");
-        }
+        handoffState = "offered";
+        info("You can talk to a person now: tap “Talk to a person” and we'll ring the right team. AirGenie stays here when you're done.");
         break;
       case "handoff_ringing":
-        handoffState = "ringing";
-        info(`We've sent your details to the support team and are ringing them now. Please hold (up to ${m.wait_s} s).`);
+        handoffState = "ringing"; callbackOpen = false;
+        info(`AirGenie sent your call to the ${m.department_label} team with notes from this call, and is ringing them now. Please hold (up to ${m.wait_s} s), or ask for a callback instead.`);
         break;
       case "handoff_live":
-        ringer.stop(); handoffState = "live"; player.stop(); goLive();
+        ringer.stop(); handoffState = "live"; player.stop(); goLive(m.agent, m.department_label);
+        break;
+      case "elderly":
+        elderly = !!m.on;
+        if (m.auto) info("Elderly mode is on: AirGenie will speak more slowly and simply. Say “repeat that” any time.");
+        break;
+      case "callback_offer":
+        callbackOpen = true;
+        els.callbackTeam.textContent = `Book a callback from ${m.department_label}`;
+        if (m.phone && !els.callbackPhone.value) els.callbackPhone.value = m.phone;
+        break;
+      case "callback_invalid":
+        notice(m.message); els.callbackPhone.focus();
+        break;
+      case "callback_booked":
+        callbackOpen = false;
+        info(`Callback booked: the ${m.department_label} team will call ${m.phone} ${m.when}. They already have the notes from this call.`);
         break;
       case "handoff_result":
         stopLive();
@@ -337,8 +365,10 @@
           info(`Your call with the support team has ended (${m.duration_s < 60 ? `${m.duration_s} s` : `${Math.round(m.duration_s / 60)} min`}). You're back with AirGenie.`);
         } else if (m.status === "caller ended" || m.status === "caller hung up") {
           info("You stopped waiting for the support team. You're back with AirGenie.");
+        } else if (m.status === "caller chose a callback") {
+          // the callback confirmation follows
         } else {
-          notice("Nobody from the support team could take the call just now. Your details have been passed on, and AirGenie is still here.");
+          notice("Nobody from the team is free just now, so you don't have to hold: book a callback below, or keep asking AirGenie.");
         }
         break;
     }
@@ -459,11 +489,11 @@
     if (live) { live.close(); live = null; }
   }
 
-  async function goLive() {
+  async function goLive(agentName, team) {
     try {
       live = window.LiveAudio.create({ context: player.context(), onFrame: (b) => send(b) });
       await live.startMic();
-      info("You're through to a person from the support team. Speak normally; tap “End the call with the team” when you're done.");
+      info(`You're through to ${agentName || "a person"} from the ${team || "support"} team. Speak normally; tap “End the call with the team” when you're done.`);
     } catch (err) {
       notice("Your microphone is blocked, so the support team can't hear you. Allow microphone access, or end the call with the team and type to AirGenie.");
     }
@@ -480,7 +510,7 @@
   }
 
   function resetCall() {
-    stopLive(); handoffState = null;
+    stopLive(); handoffState = null; hasReply = false; callbackOpen = false;
     player.stop();
     els.turns.querySelectorAll(".turn").forEach((t) => t.remove());
     els.empty.hidden = false; els.summary.hidden = true;
@@ -488,6 +518,17 @@
   }
 
   els.talk.addEventListener("click", onTalk);
+  els.elderly.addEventListener("click", () => setElderly(!elderly, true));
+  els.repeat.addEventListener("click", () => {
+    player.resume(); player.stop(); dropAudio = false; if (mic.recording) { mic.stop(); localState = null; }
+    beginTurn(); send({ type: "repeat" });
+  });
+  els.callbackInstead.addEventListener("click", () => { callbackOpen = true; els.callbackTeam.textContent = "Book a callback"; render(); els.callbackPhone.focus(); });
+  els.callbackNo.addEventListener("click", () => { callbackOpen = false; send({ type: "callback_decline" }); render(); });
+  els.callback.addEventListener("submit", (e) => {
+    e.preventDefault();
+    send({ type: "callback_request", phone: els.callbackPhone.value, when: els.callbackWhen.value });
+  });
   els.handoff.addEventListener("click", onHandoff);
   els.hangup.addEventListener("click", () => { stopLive(); handoffState = null; player.stop(); if (mic.recording) mic.stop(); localState = null; send({ type: "end" }); serverState = "summarising"; render(); });
   els.again.addEventListener("click", () => { player.resume(); connect(); });

@@ -1,0 +1,158 @@
+/* The operations console: department tabs, queues, tickets and live passenger records. Builds on styles.css
+   (tokens, signal, plates, .mode, .type__*). Black tabs on a yellow board, white cards, railway-board type. */
+.ops { background: var(--yellow); min-height: 100vh; }
+.ops__strip { position: sticky; top: 0; z-index: 5; }
+.ops__me { display: flex; align-items: center; gap: var(--space-3); }
+.ops__name { font: inherit; font-weight: 700; padding: .3rem .6rem; border: 2px solid var(--paper); border-radius: 6px; background: transparent; color: var(--paper); width: 11rem; }
+.ops__name::placeholder { color: var(--on-black-soft); }
+.ops__conn { padding: .15rem .6rem; border-radius: 999px; font-weight: 700; font-size: .8rem; background: var(--live); color: var(--paper); }
+.ops__conn[data-state="on"] { background: var(--go); }
+.ops__conn[data-state="connecting"] { background: var(--yellow); color: var(--ink); }
+.ops__main { max-width: 1440px; margin: 0 auto; padding: var(--space-5) clamp(var(--space-3), 3vw, var(--space-6)) var(--space-8); display: grid; gap: var(--space-5); }
+
+.ops__key { display: grid; gap: var(--space-3); max-width: 34rem; padding: var(--space-5); background: var(--paper); border: var(--rule) solid var(--ink); border-radius: var(--radius); }
+.ops__key-title { font-size: 1.4rem; font-weight: 800; display: grid; }
+.ops__key-title [lang="hi"] { font-size: .85em; font-weight: 700; }
+
+/* the live call bar */
+.live { display: grid; gap: var(--space-3); padding: var(--space-4); background: var(--paper); border: var(--rule) solid var(--go-deep); border-radius: var(--radius); box-shadow: var(--lift); }
+.live__head { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: stretch; }
+.live__head .signal { flex: 1 1 20rem; }
+.live__actions { display: flex; gap: var(--space-3); flex-wrap: wrap; }
+.live__actions .plate { width: auto; }
+.live__meta { font-weight: 800; }
+.plate--talk { background: var(--ink); color: var(--yellow); }
+.plate--talk[aria-pressed="true"] { background: var(--paper); color: var(--live-deep); border-color: var(--live); }
+.signal__timer { margin-left: auto; font-weight: 800; font-size: 1.4rem; font-variant-numeric: tabular-nums; }
+.signal[data-state="person"] .signal__glyph { animation: pulse 1.6s var(--ease-out) infinite; }
+.desk__tip { font-size: .9rem; color: var(--ink-soft); }
+
+/* layout */
+.ops__grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 360px); gap: var(--space-5); align-items: start; }
+.ops__desk { min-width: 0; }
+
+/* department tabs: black enamel boards, the selected one joins the panel */
+.tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-2); }
+.tab {
+  display: grid; gap: var(--space-2); align-content: start; text-align: left;
+  padding: var(--space-3) var(--space-4) var(--space-4); border: var(--rule) solid var(--ink); border-bottom: 0;
+  border-radius: var(--radius) var(--radius) 0 0; background: var(--ink); color: var(--paper);
+}
+.tab:hover { background: #262626; }
+.tab[aria-selected="true"] { background: var(--paper); color: var(--ink); position: relative; top: var(--rule); margin-top: calc(-1 * var(--rule)); }
+.tab__label { display: grid; line-height: 1.1; }
+.tab__label [lang="hi"] { font-size: 1.15rem; font-weight: 700; }
+.tab__label span:last-child { font-size: .95rem; font-weight: 700; font-stretch: 110%; }
+.tab[aria-selected="false"] .tab__label [lang="hi"] { color: var(--yellow); }
+.tab__badges { display: flex; flex-wrap: wrap; gap: var(--space-1); min-height: 1.4rem; }
+.badge { padding: .05rem .5rem; border-radius: 999px; font-size: .75rem; font-weight: 800; background: var(--yellow); color: var(--ink); }
+.badge--live { background: var(--live); color: var(--paper); animation: blink 1.2s steps(2, jump-none) infinite; }
+.tab[aria-selected="true"] .badge:not(.badge--live):not(.badge--off) { background: var(--ink); color: var(--yellow); }
+.badge--off { background: transparent; border: 2px solid currentColor; color: inherit; opacity: .8; }
+
+.panel { display: grid; gap: var(--space-3); padding: var(--space-5); background: var(--paper); border: var(--rule) solid var(--ink); border-radius: 0 0 var(--radius) var(--radius); }
+.panel__head { display: flex; flex-wrap: wrap; gap: var(--space-3); justify-content: space-between; align-items: center; }
+.panel__title { display: grid; font-size: clamp(1.6rem, 3vw, 2.2rem); font-weight: 800; line-height: 1.05; }
+.panel__title [lang="hi"] { font-size: .7em; font-weight: 700; }
+.panel__sub { font-size: .82rem; font-weight: 800; text-transform: uppercase; letter-spacing: .06em; margin-top: var(--space-4); }
+.panel__sub [lang="hi"] { text-transform: none; letter-spacing: 0; font-size: 1rem; margin-right: .4em; }
+.panel__tickets-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: var(--space-2); }
+.empty { color: var(--ink-soft); font-style: italic; padding: var(--space-2) 0; }
+
+/* waiting callers */
+.queue, .calls, .tix, .records__list { display: grid; gap: var(--space-3); }
+.card { display: grid; gap: var(--space-3); padding: var(--space-4); border: var(--rule) solid var(--live); border-radius: var(--radius); background: var(--paper); animation: flipdown .5s var(--ease-out) both; }
+.card--live { border-color: var(--go); }
+.card__head { display: flex; justify-content: space-between; gap: var(--space-3); align-items: center; }
+.card__title { display: flex; align-items: center; gap: .5em; font-weight: 800; font-size: 1.15rem; }
+.card--ringing .card__title svg { color: var(--live); animation: pulse 1.1s var(--ease-out) infinite; }
+.card__timer { font-weight: 800; font-variant-numeric: tabular-nums; }
+.card__why { font-size: .9rem; color: var(--ink-soft); }
+.card__actions { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; }
+.card__actions .plate { width: auto; }
+.move { font: inherit; font-weight: 700; padding: .55rem .7rem; border: 3px solid var(--ink); border-radius: 8px; background: var(--paper); }
+
+/* the briefing (inside a waiting card or the live bar) */
+.brief { display: grid; gap: var(--space-2); padding: var(--space-3) var(--space-4); background: var(--yellow); border-radius: 8px; }
+.brief__meta { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; font-weight: 700; color: var(--on-yellow-soft); }
+.brief__facts { display: grid; grid-template-columns: auto 1fr; gap: 2px var(--space-4); margin: 0; }
+.brief__facts dt { font-size: .75rem; font-weight: 800; text-transform: uppercase; letter-spacing: .05em; color: var(--on-yellow-soft); align-self: center; }
+.brief__facts dd { font-weight: 700; font-variant-numeric: tabular-nums; }
+.brief__narrative { font-weight: 600; }
+.brief__list h4 { margin: 0; font-size: .75rem; font-weight: 800; text-transform: uppercase; letter-spacing: .05em; color: var(--on-yellow-soft); }
+.brief__list ul { list-style: disc; padding-left: 1.1em; }
+.brief__mood { font-size: .9rem; }
+.brief__pending { font-style: italic; color: var(--on-yellow-soft); }
+.brief__turns { display: grid; gap: var(--space-2); }
+.brief__turns li { display: grid; gap: 2px; padding: var(--space-2) var(--space-3); background: var(--paper); border-radius: 6px; }
+.brief__turns b { font-size: .72rem; text-transform: uppercase; letter-spacing: .05em; }
+
+/* calls in progress */
+.call { padding: var(--space-3) var(--space-4); border: 2px solid var(--ink); border-radius: 8px; display: grid; gap: 2px; }
+.call__top { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; font-weight: 700; font-size: .9rem; }
+.call__said { font-size: 1.05rem; overflow-wrap: anywhere; }
+.call__why { font-size: .8rem; color: var(--ink-soft); }
+
+/* tags and filter chips */
+.tag { display: inline-block; padding: .05rem .5rem; border-radius: 4px; font-size: .74rem; font-weight: 800; letter-spacing: .02em; }
+.tag--go { background: var(--go); color: var(--paper); }
+.tag--live { background: var(--live); color: var(--paper); }
+.tag--warn { background: var(--ink); color: var(--yellow); }
+.tag--plain { border: 2px solid var(--ink); }
+.tag--off { background: #E3E3E3; color: var(--ink-soft); }
+.chips { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.chip { padding: .3rem .75rem; border: 2px solid var(--ink); border-radius: 999px; background: var(--paper); font-weight: 700; font-size: .85rem; }
+.chip[aria-pressed="true"] { background: var(--ink); color: var(--yellow); }
+
+/* tickets */
+.tix__item { display: grid; gap: var(--space-1); padding: var(--space-3) var(--space-4); border: 2px solid var(--ink); border-left-width: 8px; border-radius: 8px; }
+.tix__item--open { border-left-color: var(--live); }
+.tix__item--done { border-left-color: var(--go); }
+.tix__item--closed { border-left-color: #9a9a9a; color: var(--ink-soft); }
+.tix__top { display: flex; flex-wrap: wrap; gap: var(--space-1); align-items: center; }
+.tix__when { margin-left: auto; font-size: .8rem; color: var(--ink-soft); }
+.tix__title { font-weight: 800; font-size: 1.05rem; }
+.tix__phone { justify-self: start; font-weight: 800; font-size: 1.1rem; }
+.tix__detail { font-size: .95rem; }
+.tix__note { font-size: .82rem; color: var(--ink-soft); }
+.tix__more summary { cursor: pointer; font-weight: 700; font-size: .9rem; }
+.tix__more p { font-size: .92rem; margin-top: var(--space-1); }
+.tix__actions { display: flex; gap: var(--space-2); margin-top: var(--space-1); }
+.tix__btn { padding: .35rem .8rem; border: 2px solid var(--ink); border-radius: 6px; background: var(--paper); font-weight: 700; }
+.tix__btn:hover { background: var(--yellow); }
+
+/* passenger records */
+.records { display: grid; gap: var(--space-3); padding: var(--space-4); background: var(--ink); color: var(--paper); border-radius: var(--radius); position: sticky; top: 4rem; max-height: calc(100vh - 5rem); overflow-y: auto; scrollbar-color: var(--yellow) var(--ink); }
+.records__head { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-2); }
+.records__title { font-size: 1.15rem; font-weight: 800; display: grid; line-height: 1.15; }
+.records__title [lang="hi"] { color: var(--yellow); font-size: .95em; }
+.records .callback__no { color: var(--on-black-soft); font-size: .85rem; }
+.records__note { font-size: .85rem; color: var(--on-black-soft); }
+.rec { display: grid; gap: 2px; padding: var(--space-3); background: var(--paper); color: var(--ink); border-radius: 8px; }
+.rec__head { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+.rec__head b { font-size: 1.05rem; letter-spacing: .06em; }
+.rec__who { font-size: .85rem; color: var(--ink-soft); }
+.rec__changes { display: grid; grid-template-columns: auto 1fr; gap: 2px var(--space-3); margin: var(--space-1) 0 0; font-size: .88rem; }
+.rec__changes dt { font-weight: 800; }
+.rec__changes dd { overflow-wrap: anywhere; }
+.rec__none { font-size: .82rem; color: var(--ink-soft); font-style: italic; }
+.rec__hist { margin-top: var(--space-1); padding-top: var(--space-1); border-top: 1px dashed #bbb; font-size: .78rem; color: var(--ink-soft); display: grid; gap: 2px; }
+
+/* a ticket or record that just changed */
+.is-new { animation: flash 2.4s var(--ease-out); }
+@keyframes flash { 0%, 30% { box-shadow: 0 0 0 4px var(--go), 0 0 0 8px var(--yellow); background: #E8F5EC; } 100% { box-shadow: none; } }
+
+.toast { position: fixed; left: 50%; bottom: var(--space-5); transform: translateX(-50%); z-index: 20; max-width: min(30rem, 92vw); padding: var(--space-3) var(--space-4); background: var(--ink); color: var(--yellow); border-radius: 8px; font-weight: 700; box-shadow: var(--lift); animation: flipdown .4s var(--ease-out) both; }
+
+@media (max-width: 1080px) {
+  .ops__grid { grid-template-columns: 1fr; }
+  .records { position: static; max-height: none; }
+}
+@media (max-width: 640px) {
+  .tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tab { border-radius: var(--radius); border-bottom: var(--rule) solid var(--ink); }
+  .tab[aria-selected="true"] { top: 0; margin-top: 0; background: var(--yellow); }
+  .panel { border-radius: var(--radius); margin-top: var(--space-2); padding: var(--space-4); }
+  .ops__name { width: 8rem; }
+  .ops__strip { position: static; }
+}

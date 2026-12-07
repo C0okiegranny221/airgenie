@@ -1,25 +1,33 @@
 """Hand a caller over to a person, entirely in the browser (no phone network, no per-minute cost).
 
-Flow: the caller asks for a person (or AirGenie offers one) -> the site shows "Talk to a person" -> on tap, the
-server makes a one-time join token and sends the rep a Telegram briefing with a link to /rep.html#t=<token> ->
-the caller hears "please hold" -> the rep opens the link on their phone and taps Answer -> the server relays live
-audio between the two WebSockets (16 kHz 16-bit mono PCM frames) -> either side ends it and the caller is back
-with AirGenie. No answer within RING_TIMEOUT_S -> "nobody can take the call right now".
+Flow: the caller asks for a person (or AirGenie offers one) -> the site shows "Talk to a person" -> on tap,
+AirGenie routes the call to a department (ops/departments.py) -> the caller hears "please hold" -> the call rings
+in that department's tab on the operations console (/console.html), and the department's Telegram chat (if set)
+gets a briefing with a link to that tab -> an agent taps Answer in the tab -> the server relays live audio between
+the caller's and the agent's WebSockets (16 kHz 16-bit mono PCM frames) -> either side ends it and the caller is
+back with AirGenie.
+
+Nobody answers within RING_TIMEOUT_S (or no agent is on duty for the department and Telegram isn't set up)? The
+caller is not left on hold: AirGenie offers a callback instead, which becomes a ticket in the department's tab.
 
 Why not a phone call: the Twilio free trial only places calls from its own Console, so a server-initiated call to
 the rep's phone was refused (2026-11-28). Relaying through our own server also works on networks that block
 browser-to-browser (WebRTC) audio.
 
-The token travels in the URL fragment (#t=...), which browsers never send to the server or put in access logs;
-it is valid for one transfer only. One rep, so one transfer at a time.
+The console is protected by CONSOLE_KEY, which travels in the URL fragment (#k=...): browsers never send a
+fragment to the server or put it in access logs. Without CONSOLE_KEY a random key is made at start-up and the
+console link is printed in the server log.
 
-Settings (.env): TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID (the rep's chat), PUBLIC_URL.
-Limits: HANDOFF_MAX_SECONDS per transfer (default 600).
+Settings (.env): CONSOLE_KEY, PUBLIC_URL, TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID (optionally per department, see
+notify/telegram.py). Limits: HANDOFF_MAX_SECONDS per transfer (default 600).
 """
 import os
 import re
 import secrets
-import time
+from functools import lru_cache
+from urllib.parse import quote
+
+from ops import departments
 
 RING_TIMEOUT_S = 45
 
@@ -47,6 +55,14 @@ LINES = {
                          "और मैं अभी भी आपकी मदद के लिए यहाँ हूँ।"},
     "back": {"english": "You're back with AirGenie. What else can I help you with?",
              "hinglish": "आप वापस एयरजीनी के साथ हैं। मैं और क्या मदद कर सकती हूँ?"},
+    "callback_offer": {"english": "Sorry, everyone on the team is busy right now. Instead of waiting on hold, I can book a "
+                                  "callback: enter your number on the screen. Or keep asking me.",
+                       "hinglish": "माफ़ कीजिए, अभी टीम में सब व्यस्त हैं। होल्ड पर इंतज़ार करने की जगह मैं कॉलबैक बुक कर "
+                                   "सकती हूँ: स्क्रीन पर अपना नंबर डालिए। या मुझसे पूछते रहिए।"},
+    "callback_booked": {"english": "Done. Your callback is booked, and the team already has the notes from this call. "
+                                   "Is there anything else I can help with?",
+                        "hinglish": "हो गया। आपका कॉलबैक बुक हो गया है, और टीम के पास इस कॉल की जानकारी पहुँच गई है। "
+                                    "क्या मैं और कुछ मदद कर सकती हूँ?"},
 }
 
 
@@ -55,37 +71,27 @@ def public_url() -> str:
 
 
 def enabled() -> bool:
-    from notify import telegram
-
-    return telegram.enabled() and bool(public_url())
+    """The console is always there to take a transfer (and a callback covers the case where nobody answers)."""
+    return True
 
 
 def max_seconds() -> int:
     return int(os.getenv("HANDOFF_MAX_SECONDS", "600"))
 
 
-def join_link(token: str) -> str:
-    return f"{public_url()}/rep.html#t={token}"
+@lru_cache(maxsize=1)
+def console_key() -> str:
+    return os.getenv("CONSOLE_KEY", "").strip() or secrets.token_urlsafe(12)
 
 
-class Desk:
-    """The single rep's desk: at most one transfer ringing or live at a time."""
+def key_ok(key) -> bool:
+    return isinstance(key, str) and bool(key) and secrets.compare_digest(key, console_key())
 
-    def __init__(self):
-        self.free()
 
-    def busy(self) -> bool:
-        return self.status != "free"
-
-    def ring(self, call) -> str:
-        self.token, self.call, self.rep, self.status, self.since = secrets.token_urlsafe(18), call, None, "ringing", time.time()
-        return self.token
-
-    def matches(self, token: str) -> bool:
-        return bool(token) and self.token is not None and secrets.compare_digest(str(token), self.token)
-
-    def free(self) -> None:
-        self.token, self.call, self.rep, self.status, self.since = None, None, None, "free", 0.0
+def console_link(department: str | None = None, base: str | None = None) -> str:
+    """Link to the console (a department's tab when given). Relative when there's no PUBLIC_URL."""
+    tab = f"&d={quote(department)}" if department else ""
+    return f"{base if base is not None else public_url()}/console.html#k={quote(console_key())}{tab}"
 
 
 def _facts(session) -> dict:
@@ -93,14 +99,17 @@ def _facts(session) -> dict:
     return {k: d[k] for k in ("pnr", "flight", "flight_status", "route_type", "payment_mode", "delay_hours") if d.get(k)}
 
 
-def briefing(session, link: str, summary: dict | None = None, summary_pending: bool = False) -> str:
-    """What the rep reads on Telegram (HTML), with the join link. Sent at once without `summary`, then edited
-    in place once the summary of the call so far is ready."""
+def briefing(session, link: str, summary: dict | None = None, summary_pending: bool = False,
+             department: str | None = None) -> str:
+    """What the department reads on Telegram (HTML), with a link to its console tab. Sent at once without
+    `summary`, then edited in place once the summary of the call so far is ready."""
     from html import escape as h
 
-    lines = ["📞 <b>A caller wants to talk to a person</b>",
-             f"Call {h(session.call_id)} · speaks {h(session.language)}",
-             "", f'👉 <a href="{h(link)}">Join the call</a> (opens in your browser; tap Answer)']
+    lines = [f"📞 <b>{h(departments.label(department)) + ': a' if department else 'A'} caller wants to talk to a person</b>",
+             f"Call {h(session.call_id)} · speaks {h(session.language)}"
+             + (" · 👴 <b>elderly mode: speak slowly</b>" if getattr(session, "elderly", False) else "")]
+    if link:
+        lines += ["", f'👉 <a href="{h(link)}">Answer in the console</a> (opens the {h(departments.label(department))} tab; tap Answer)']
     if facts := _facts(session):
         lines += ["", "<b>Known details</b>"] + [f"• {h(f'{k}: {v}')}" for k, v in facts.items()]
     if summary:
@@ -125,7 +134,7 @@ def briefing(session, link: str, summary: dict | None = None, summary_pending: b
 
 
 def summary_data(summary: dict | None) -> dict | None:
-    """The parts of the call-so-far summary the rep page shows."""
+    """The parts of the call-so-far summary the console shows."""
     if not summary:
         return None
     return {"narrative": summary.get("narrative_summary", ""),
@@ -135,7 +144,8 @@ def summary_data(summary: dict | None) -> dict | None:
 
 
 def briefing_data(session, summary: dict | None = None) -> dict:
-    """The same facts for the rep page."""
-    return {"call_id": session.call_id, "language": session.language, "details": _facts(session),
+    """The same facts for the console."""
+    return {"call_id": session.call_id, "language": session.language, "elderly": getattr(session, "elderly", False),
+            "details": _facts(session),
             "turns": [{"caller": t["user_text"][:300], "airgenie": t["assistant_text"][:300]} for t in session.turns[-4:]],
             "summary": summary_data(summary)}

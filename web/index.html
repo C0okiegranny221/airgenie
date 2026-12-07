@@ -30,6 +30,7 @@
     <a href="#bookings"><span lang="hi">बुकिंग</span> Bookings</a>
     <a href="#how"><span lang="hi">कैसे</span> How it works</a>
     <a href="#results"><span lang="hi">नतीजे</span> Results</a>
+    <a href="/console.html"><span lang="hi">कंसोल</span> Agent console</a>
   </nav>
 </header>
 
@@ -59,7 +60,19 @@
         <span class="plate__label"><span lang="hi" id="talk-hi">कॉल शुरू करें</span><span id="talk-en">Start call</span></span>
       </button>
       <p class="console__help" id="talk-help">Tap to talk, tap again when you're done. On a keyboard, hold the space bar. Headphones help in a noisy room.</p>
-      <p class="console__help console__help--person"><svg aria-hidden="true"><use href="#i-person"/></svg><span>Need a person? Ask for an agent, and AirGenie offers to put you through to a person from the support team, right on this page.</span></p>
+      <p class="console__help console__help--person"><svg aria-hidden="true"><use href="#i-person"/></svg><span>Need a person? Ask for an agent, and AirGenie puts you through to the right team (refunds, baggage, booking changes or special assistance), right on this page.</span></p>
+
+      <div class="modes">
+        <button class="mode" id="elderly" type="button" aria-pressed="false" aria-describedby="elderly-help">
+          <span class="mode__box" aria-hidden="true"></span>
+          <span class="mode__label"><span lang="hi">बुज़ुर्ग मोड</span><span>Elderly mode</span></span>
+        </button>
+        <button class="mode mode--repeat" id="repeat" type="button" hidden>
+          <svg aria-hidden="true"><use href="#i-speaker"/></svg>
+          <span class="mode__label"><span lang="hi">फिर से सुनें</span><span>Say it again</span></span>
+        </button>
+        <p class="console__help" id="elderly-help">Slower, simpler answers. Saying “please speak slowly” turns it on too, and “repeat that” replays the last answer.</p>
+      </div>
 
       <form class="type" id="type-form" autocomplete="off">
         <label class="type__label" for="type-input"><span lang="hi">या लिखिए</span> Or type</label>
@@ -73,6 +86,32 @@
         <svg aria-hidden="true"><use href="#i-person"/></svg>
         <span class="plate__label"><span lang="hi" id="handoff-hi">एजेंट से बात करें</span><span id="handoff-en">Talk to a person</span></span>
       </button>
+
+      <button class="mode mode--wide" id="callback-instead" type="button" hidden>
+        <svg aria-hidden="true"><use href="#i-phone"/></svg>
+        <span class="mode__label"><span lang="hi">होल्ड नहीं, कॉलबैक</span><span>Don't hold: call me back instead</span></span>
+      </button>
+
+      <form class="callback" id="callback" hidden autocomplete="on" aria-labelledby="callback-title">
+        <h2 class="callback__title" id="callback-title"><span lang="hi">कॉलबैक बुक करें</span> <span id="callback-team">Book a callback</span></h2>
+        <p class="callback__note">Nobody has to hold. The team gets your number and the notes from this call.</p>
+        <label class="type__label" for="callback-phone"><span lang="hi">मोबाइल नंबर</span> Mobile number</label>
+        <input class="type__input" id="callback-phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="98765 43210" required maxlength="20">
+        <label class="type__label" for="callback-when"><span lang="hi">कब</span> When</label>
+        <select class="type__input" id="callback-when">
+          <option>as soon as possible</option>
+          <option>within an hour</option>
+          <option>this evening</option>
+          <option>tomorrow morning</option>
+        </select>
+        <div class="callback__actions">
+          <button class="plate plate--go plate--small" type="submit">
+            <svg aria-hidden="true"><use href="#i-phone"/></svg>
+            <span class="plate__label"><span lang="hi">बुक करें</span><span>Book callback</span></span>
+          </button>
+          <button class="callback__no" id="callback-no" type="button">No thanks</button>
+        </div>
+      </form>
 
       <button class="plate plate--stop" id="hangup" type="button" hidden>
         <svg aria-hidden="true"><use href="#i-hang"/></svg>
@@ -95,6 +134,7 @@
           <li><button class="ticket" type="button" data-q="Can I carry a power bank in my checked bag?"><span class="ticket__lang">English</span>Can I carry a power bank in my checked bag?</button></li>
           <li><button class="ticket" type="button" data-q="My PNR is Z9F3LW, last name Qureshi. My flight was cancelled. What am I owed?"><span class="ticket__lang">Booking</span>My PNR is Z9F3LW, last name Qureshi. What am I owed?</button></li>
           <li><button class="ticket" type="button" data-q="Flight cancel ho gayi toh refund kitne din mein aayega? Maine card se pay kiya tha."><span class="ticket__lang">Hinglish</span>Flight cancel ho gayi toh refund kitne din mein aayega?</button></li>
+          <li><button class="ticket" type="button" data-q="My PNR is K7Q2PX, last name Mehta. I need a wheelchair to my seat."><span class="ticket__lang">Self-service</span>PNR K7Q2PX, Mehta. I need a wheelchair to my seat.</button></li>
           <li><button class="ticket" type="button" data-q="How much cabin baggage can I take on a domestic flight?"><span class="ticket__lang">English</span>How much cabin baggage can I take on a domestic flight?</button></li>
           <li><button class="ticket" type="button" data-q="Mera PNR T2H6NB hai, naam Iyer. Kya main free mein cancel kar sakti hoon?"><span class="ticket__lang">Booking</span>Mera PNR T2H6NB hai, naam Iyer. Free cancel ho sakta hai?</button></li>
         </ul>

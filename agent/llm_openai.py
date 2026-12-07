@@ -218,7 +218,7 @@ class OpenAICompatAgent:
                 except json.JSONDecodeError:
                     args = None
                 if isinstance(args, dict):
-                    output, is_error = run_tool(name, _fill_optional(name, args))
+                    output, is_error = run_tool(name, _fill_optional(name, args), session)
                 else:
                     output, is_error = json.dumps({"error": "INVALID_JSON arguments"}), True
                 records.append({"name": name, "input": args, "is_error": is_error, "output": json.loads(output),

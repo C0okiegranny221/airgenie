@@ -9,6 +9,7 @@ import sqlite3
 from functools import lru_cache
 
 from config import CONFIG
+from ops import records as _actions
 
 ROUTE = {"type": "string", "enum": ["domestic", "international"], "description": "Domestic (within India) or international flight."}
 
@@ -129,7 +130,7 @@ TOOL_SCHEMAS.append({
     "description": "Look up a booking by PNR and the passenger's last name (both required; ask the caller for any "
                    "that is missing). Returns flights, times, status (on time / delayed / cancelled / denied boarding), "
                    "flight duration, delay, fare and how it was paid. Use these facts as inputs to the entitlement tools. "
-                   "These are fictional demo bookings; nothing can be changed.",
+                   "These are fictional demo bookings; the self-service tools can make small changes to them.",
     "input_schema": {
         "type": "object",
         "properties": {
@@ -140,6 +141,7 @@ TOOL_SCHEMAS.append({
         "additionalProperties": False,
     },
 })
+TOOL_SCHEMAS.extend(_actions.SCHEMAS)  # self-service changes AirGenie may make on its own (ops/records.py)
 for _tool in TOOL_SCHEMAS:
     _tool["strict"] = True
 
@@ -361,6 +363,7 @@ def get_booking(pnr: str, last_name: str | None) -> dict:
         segments.append(out)
     booking = {k: v for k, v in b.items() if k not in ("scenario", "segments")}
     booking["passengers"] = [{k: v for k, v in p.items() if k != "last_name"} for p in b["passengers"]]
+    _actions.apply_to_booking(key, booking)  # changes made earlier (special assistance, contact, refund)
     result = {"found": True, "booking": booking, "segments": segments,
               "free_cancellation": _look_in(b, segments[0]),
               "note": "Fictional demo booking. Times are local to each airport."}
@@ -450,6 +453,7 @@ TOOLS = {
     "get_denied_boarding_compensation": get_denied_boarding_compensation,
     "get_cancellation_compensation": get_cancellation_compensation,
     "get_downgrade_reimbursement": get_downgrade_reimbursement,
+    **_actions.ACTIONS,
 }
 _SCHEMA_BY_NAME = {t["name"]: t["input_schema"] for t in TOOL_SCHEMAS}
 _JSON_TYPES = {"string": str, "number": (int, float), "null": type(None), "boolean": bool}
@@ -476,13 +480,16 @@ def validate_input(name: str, args: dict) -> str | None:
     return None
 
 
-def run_tool(name: str, args: dict) -> tuple[str, bool]:
-    """Execute a tool call. Returns (json_result, is_error)."""
+def run_tool(name: str, args: dict, session=None) -> tuple[str, bool]:
+    """Execute a tool call. Returns (json_result, is_error). `session` (the CallSession) lets self-service actions
+    note which call made a change; lookups don't need it."""
     error = validate_input(name, args)
     if error:
         return json.dumps({"error": error}), True
     try:
+        fn = TOOLS[name]
+        out = fn(**args, session=session) if name in _actions.ACTIONS else fn(**args)
         # Compact JSON: every tool result is resent with the history on each later request.
-        return json.dumps(TOOLS[name](**args), ensure_ascii=False, separators=(",", ":")), False
+        return json.dumps(out, ensure_ascii=False, separators=(",", ":")), False
     except Exception as e:  # a tool bug should not crash the call
         return json.dumps({"error": f"{type(e).__name__}: {e}"}), True

@@ -3,7 +3,8 @@
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 AirGenie is a voice agent that answers IndiGo/DGCA airline-policy questions in Hindi, English and Hinglish from
-public documents, with a web demo, call summaries to Telegram and a "talk to a person" handover. README.md has the
+public documents, with a web demo, an agent console with department tabs (`/console.html`), small self-service
+booking changes, a "talk to a person" handover with a callback fallback, elderly mode, and call summaries. README.md has the
 user-facing overview; PRODUCT.md and DESIGN.md hold product facts and the web UI's visual system.
 
 ## Commands
@@ -18,7 +19,7 @@ uv sync                                      # install (macOS Apple Silicon; als
 .venv/bin/python chat.py                     # typed call in the terminal
 .venv/bin/python main.py [--vad]             # voice call on the laptop mic/speakers
 .venv/bin/python -m pytest                   # all tests: offline, no API key needed
-.venv/bin/python -m pytest tests/test_handoff.py::test_caller_and_rep_talk_through_the_relay   # one test
+.venv/bin/python -m pytest tests/test_handoff.py::test_caller_and_agent_talk_through_the_department_tab   # one test
 .venv/bin/python -m rag.retriever "can I carry a power bank" --route domestic
 .venv/bin/python -m eval.retrieval_experiments --ablations   # offline retrieval accuracy/latency
 .venv/bin/python -m agent.provider_check     # live provider check (makes API calls)
@@ -67,13 +68,32 @@ early (including at the Hindi danda `।`).
   end of speech, a cached "one moment" filler plays.
 - `gpu.LOCK` serialises the GPU models (STT, TTS). The search models run on the CPU behind their own lock in
   `rag/embed.py`, so concurrent calls only queue for GPU work while LLM calls run in parallel.
-- Fixed lines (greeting, fillers, farewells, handover lines) are synthesised once at startup into `_cache`.
+- Fixed lines (greeting, fillers, farewells, handover lines) are synthesised once at startup into `_cache`, at
+  normal speed and at elderly-mode speed (`<key>:slow`); `Call.clips` picks one.
+- Elderly mode (`agent/caller_mode.py`): a page switch or "speak slowly"-type phrases set `session.elderly`; the
+  user turn then carries `<caller_mode>elderly</caller_mode>` (the system prompt explains it once, so it stays
+  cached) and TTS runs at `ELDERLY_SPEED`. A short "repeat that" replays the last reply's clips with no LLM call.
 
-**Talk to a person** (`handoff.py` plus `server.py` plus `web/rep.html`, `web/rep.js`, `web/live-audio.js`):
-- `handoff.Desk` models a single rep, so only one transfer can be ringing or live at a time.
-- A request sends a Telegram briefing with a one-time `rep.html#t=<token>` link. The message is edited a few
-  seconds later with a "call so far" summary from `agent/summary.summarise_so_far`.
-- When the rep answers, `/ws/rep` and the caller's `/ws` relay PCM frames to each other.
+**Operations console** (`ops/`, `server.py` `/ws/console`, `web/console.html`/`console.js`/`console.css`):
+- `ops/departments.py` routes a call to refunds / baggage / booking_changes / special_assistance by keyword and
+  tool scoring (latest turn weighs most; no signal goes to booking_changes). Re-run after every turn (`Call.track`).
+- `ops/records.py` holds the self-service tools (`request_special_assistance`, `update_contact_details`,
+  `request_refund`), registered in `rag/tools.TOOL_SCHEMAS`. They write a layer over the demo bookings
+  (`calls/records.json`; `get_booking` shows it) and create tickets (`ops/tickets.py`, `calls/tickets.json`).
+  `run_tool(name, args, session)` passes the session so changes carry the call id.
+- `ops/events.py` is a thread-safe bus: tools run in the LLM worker thread and emit; `ops/console.Hub` posts each
+  event to every console socket on that socket's own event loop (`Agent.post`), so nothing assumes one loop.
+- The console needs `CONSOLE_KEY` in the URL fragment (`#k=`); without it a random key is made per start and the
+  link is printed in the log.
+
+**Talk to a person** (`handoff.py` plus `server.py` plus `web/console.*`, `web/live-audio.js`):
+- A request routes the call, creates a `console.Transfer` (several can wait per department) and a handover ticket,
+  and rings that department's tab. An optional Telegram ping (per-department chat via `TELEGRAM_CHAT_ID_<DEPT>`)
+  links to the tab and is edited with the "call so far" summary from `agent/summary.summarise_so_far`.
+- An agent answers from the tab; the caller's `/ws` and the agent's `/ws/console` relay PCM frames. Agents can move
+  a transfer to another department. One live transfer per console.
+- No answer within `RING_TIMEOUT_S`, or nobody on duty and no Telegram: the caller is offered a callback
+  (`callback_offer` → form → callback ticket) instead of more hold.
 - The button only appears after `ASK_RE` (caller asks) or `OFFER_RE` (AirGenie offers) matches. `OFFER_RE` is
   tied to the prompt's exact button wording ("Talk to a person" / "टॉक टू ए पर्सन"): change both together.
 - Twilio voice was tried and abandoned: the free trial can't place server-initiated calls.
@@ -86,8 +106,10 @@ for all channels is built in `notify/text.py`.
 ## Tests
 
 Tests are offline: LLM streams are faked with real SDK types (`tests/test_llm_openai.py`, `test_llm_loop.py`), and
-the handover relay is driven end to end through `server.app` with FastAPI's TestClient and a stubbed Telegram
-(`tests/test_handoff.py`). Tests that build a `CallSession` monkeypatch `agent.session.CONFIG` to a tmp dir.
+the handover relay, console, routing and callbacks are driven end to end through `server.app` with FastAPI's
+TestClient and a stubbed Telegram (`tests/test_handoff.py`, `tests/test_ops.py`). TestClient gives each WebSocket its
+own event loop, which is why console sends go through `Agent.post`. Tests that touch tickets or records
+monkeypatch `ops.tickets.CONFIG` / `ops.records.CONFIG` and call their `reset()`. Tests that build a `CallSession` monkeypatch `agent.session.CONFIG` to a tmp dir.
 
 ## Operating notes
 

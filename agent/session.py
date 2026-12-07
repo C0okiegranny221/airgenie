@@ -36,6 +36,7 @@ class CallSession:
     sent_chunk_ids: set = field(default_factory=set)
     pending_latency: dict = field(default_factory=dict)
     language: str = "english"  # language of the latest caller turn: english | hinglish
+    elderly: bool = False  # elderly mode: slower, simpler replies (agent/caller_mode.py)
     looked_up_pnrs: set = field(default_factory=set)
     _passage_msgs: list = field(default_factory=list)  # (index in api_messages, chunk ids it carries)
     _pending: dict | None = None
@@ -56,10 +57,12 @@ class CallSession:
 
     def note_details(self, text: str) -> None:
         """Update caller details and language from the new utterance (done before retrieval, which uses them)."""
-        from agent import language
+        from agent import caller_mode, language
 
         self.caller_details = details_mod.update(self.caller_details, text)
         self.language = language.detect(text)
+        if caller_mode.asks_for_elderly_mode(text):
+            self.elderly = True  # stays on for the rest of the call (the page's switch can turn it off)
 
     def _prune_passages(self) -> None:
         keep = self._passage_msgs[-KEEP_PASSAGE_TURNS:] if KEEP_PASSAGE_TURNS else []
@@ -84,6 +87,8 @@ class CallSession:
         if self.caller_details:
             parts.append(f"<caller_details>{json.dumps(self.caller_details, ensure_ascii=False)}</caller_details>")
         parts.append(f"<caller_language>{self.language}</caller_language>")
+        if self.elderly:
+            parts.append("<caller_mode>elderly</caller_mode>")
         parts.append(f"<caller_said>{text}</caller_said>")
         self.api_messages.append({"role": "user", "content": "\n".join(parts)})
         self.sent_chunk_ids.update(c.chunk_id for c in new_chunks)
@@ -99,6 +104,7 @@ class CallSession:
             "new_chunk_ids": [c.chunk_id for c in new_chunks],
             "caller_details": dict(self.caller_details),
             "language": self.language,
+            "elderly": self.elderly,
             "tool_calls": list(prefetched_calls or []),
         }
 

@@ -3,9 +3,13 @@
     .venv/bin/python server.py            # http://127.0.0.1:8080 (PORT=...); ngrok http 8080 makes it public
 
 Protocol (JSON text frames, plus binary frames for audio):
-  browser -> server   {"type": "start"}                    open the call (greeting is spoken)
+  browser -> server   {"type": "start", "elderly"?}        open the call (greeting is spoken)
                       <binary> int16 LE mono 16 kHz         one whole utterance (push-to-talk release)
                       {"type": "text", "text": "..."}       typed instead of spoken
+                      {"type": "elderly", "on": bool}       elderly mode switch (slower, simpler replies)
+                      {"type": "repeat"}                    say the last reply again (no LLM call)
+                      {"type": "handoff_request"} | {"type": "handoff_end"}
+                      {"type": "callback_request", "phone", "when"} | {"type": "callback_decline"}
                       {"type": "end"}                       hang up -> summary (+ Telegram/WhatsApp)
   server -> browser   {"type": "status", "state": ...}      idle | transcribing | thinking | speaking | summarising
                       {"type": "transcript", "text", "language"}
@@ -13,12 +17,19 @@ Protocol (JSON text frames, plus binary frames for audio):
                       {"type": "audio", "text", "filler"}   followed by one binary frame: a WAV of that sentence
                       {"type": "turn_done", "timings", "tools", "model"}
                       {"type": "summary", ...} | {"type": "nospeech"} | {"type": "error", "message"}
+                      {"type": "elderly", "on", "auto"}     elderly mode turned on by what the caller said
+                      {"type": "handoff_offer" | "handoff_ringing" | "handoff_live" | "handoff_result", ...}
+                      {"type": "callback_offer", "department", "phone"} | {"type": "callback_booked", ...}
+                      {"type": "callback_invalid", "message"}
+
+The operations console (web/console.html) has its own socket, /ws/console: see ops/console.py.
 
 Local models (STT, TTS, embeddings) run one at a time behind gpu.LOCK; LLM requests run in parallel.
 """
 import asyncio
 import io
 import json
+import os
 import queue
 import threading
 import time
@@ -30,6 +41,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from agent import caller_mode
 from agent import language as language_mod
 from agent import summary as summary_mod
 from agent.end_detection import is_goodbye
@@ -41,6 +53,8 @@ from config import CONFIG, ROOT
 from gpu import LOCK
 import handoff
 import notify
+from ops import console as console_mod
+from ops import departments, records, tickets
 from rag.embed import warmup as warm_retrieval
 from rag.retriever import retrieve
 from voice import stt, tts
@@ -60,7 +74,8 @@ FILLER_MIN_WAIT_S = 0.4
 FILLERS = {"english": "One moment, let me check that.", "hinglish": "एक सेकंड, मैं चेक करती हूँ।"}
 
 _cache: dict[str, list[tuple[str, bytes]]] = {}
-_desk = handoff.Desk()  # the one support rep: at most one transfer ringing or live at a time
+_hub = console_mod.Hub()  # the operations console: agents on duty, transfers, calls in progress
+_hub.attach()  # ticket and record changes reach every open console
 
 
 def log(msg: str) -> None:
@@ -74,10 +89,16 @@ def wav_bytes(audio: np.ndarray) -> bytes:
     return buf.getvalue()
 
 
-def _speak(text: str) -> list[tuple[str, bytes]]:
+def _speak(text: str, speed: float = 1.0) -> list[tuple[str, bytes]]:
     """Text -> [(sentence, wav)], one entry per sentence so Hindi and English get the right voice."""
     splitter = SentenceSplitter()
-    return [(s, wav_bytes(tts.synthesize(s))) for s in splitter.feed(text + " ") + splitter.flush()]
+    return [(s, wav_bytes(tts.synthesize(s, speed=speed))) for s in splitter.feed(text + " ") + splitter.flush()]
+
+
+def _cache_line(key: str, text: str) -> None:
+    """A fixed line at normal speed, and at elderly-mode speed under "<key>:slow"."""
+    _cache[key] = _speak(text)
+    _cache[f"{key}:slow"] = _speak(text, caller_mode.ELDERLY_SPEED)
 
 
 def _warm() -> None:
@@ -90,13 +111,14 @@ def _warm() -> None:
         retrieve(q, None, {"route_type": "domestic"}, language=lang)
     tts.warmup()
     stt.warmup()
-    _cache["greeting"] = _speak(GREETING)
     for lang, line in FILLERS.items():
-        _cache[f"filler:{lang}"] = _speak(line)
+        _cache_line(f"filler:{lang}", line)
     for lang in ("english", "hinglish"):
-        _cache[f"farewell:{lang}"] = _speak(farewell(lang))
+        _cache_line(f"farewell:{lang}", farewell(lang))
         for kind, lines in handoff.LINES.items():
-            _cache[f"handoff_{kind}:{lang}"] = _speak(lines[lang])
+            _cache_line(f"handoff_{kind}:{lang}", lines[lang])
+    _cache["greeting:slow"] = _speak(GREETING, caller_mode.ELDERLY_SPEED)
+    _cache["greeting"] = _speak(GREETING)  # last: its presence means "ready"
     print(f"[server ready in {time.perf_counter() - t0:.1f} s · {CONFIG.provider}:{CONFIG.model} · "
           f"summaries -> {notify.channel() or 'nowhere (not configured)'}]")
 
@@ -137,6 +159,8 @@ async def lifespan(_app: FastAPI):
         print(f"[warning] {CONFIG.provider_info['key_env']} is not set (PROVIDER={CONFIG.provider}): the page will "
               f"load, but calls will say the key is missing. Copy .env.example to .env and add it.", flush=True)
     threading.Thread(target=_warm_in_background, name="warm-up", daemon=True).start()
+    print(f"[operations console: {handoff.console_link(base=handoff.public_url() or 'http://127.0.0.1:' + os.getenv('PORT', '8080'))}]",
+          flush=True)
     yield
 
 
@@ -146,7 +170,7 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
 @app.get("/api/health")
 def health():
     return JSONResponse({"ok": True, "provider": CONFIG.provider, "model": CONFIG.model,
-                         "summaries": notify.channel(), "handoff": handoff.enabled(),
+                         "summaries": notify.channel(), "handoff": handoff.enabled(), "console": True,
                          "ready": "greeting" in _cache, "key_set": bool(CONFIG.api_key()),
                          "problem": _unavailable()})
 
@@ -161,8 +185,15 @@ class Call:
         self.loop = asyncio.get_running_loop()
         self.ended = False
         self.handoff_offered = False
-        self.handoff: dict = {}  # {"requested_at", "status", "answered_at", "duration_s"} once the caller asks
-        self.handoff_summary: dict | None = None  # summary of the call so far, for the rep
+        # {"requested_at", "status", "department", "answered_at", "duration_s"} once the caller asks for a person
+        self.handoff: dict = {}
+        self.callback_offered = False
+        self.department, self.route_why = departments.DEFAULT, "no clear topic yet"
+        self.last_reply: tuple[str, list[tuple[str, bytes]]] | None = None  # (text, clips) for "say that again"
+
+    @property
+    def transfer(self) -> "console_mod.Transfer | None":
+        return _hub.transfers.get(self.session.call_id)
 
     async def send(self, kind: str, **payload) -> None:
         await self.ws.send_text(json.dumps({"type": kind, **payload}, ensure_ascii=False))
@@ -171,6 +202,23 @@ class Call:
         for sentence, audio in clips:
             await self.send("audio", text=sentence, filler=filler)
             await self.ws.send_bytes(audio)
+
+    def clips(self, key: str) -> list[tuple[str, bytes]]:
+        """A cached fixed line, at elderly-mode speed when that is on."""
+        return (self.session.elderly and _cache.get(f"{key}:slow")) or _cache[key]
+
+    async def set_elderly(self, on: bool, auto: bool = False) -> None:
+        if self.session.elderly == on:
+            return
+        self.session.elderly = on
+        log(f"[{self.session.call_id}] elderly mode {'on' if on else 'off'}{' (asked by the caller)' if auto else ''}")
+        await self.send("elderly", on=on, auto=auto)
+        await self.track()
+
+    async def track(self, last_caller: str = "") -> None:
+        """Re-route the call and show it on the console."""
+        self.department, self.route_why = departments.route_session(self.session)
+        await _hub.update_call(self.session, self.department, self.route_why, last_caller)
 
     async def utterance(self, data: bytes) -> None:
         audio = np.frombuffer(data[: len(data) - len(data) % 2], dtype="<i2").astype(np.float32) / 32768.0
@@ -192,18 +240,36 @@ class Call:
             return
         await self.turn(text, t_input, stt_ms)
 
+    async def repeat_last(self, text: str | None = None) -> bool:
+        """Play the last reply again, word for word, without asking the LLM. False when there is nothing to repeat."""
+        if not self.last_reply:
+            return False
+        if text is not None:
+            await self.send("transcript", text=text, language=language_mod.detect(text))
+        reply, clips = self.last_reply
+        await self.send("delta", text=reply)
+        await self.send("status", state="speaking")
+        await self.play(clips)
+        await self.send("turn_done", timings=None, tools=[], model="repeat (no LLM call)")
+        await self.send("status", state="idle")
+        log(f"[{self.session.call_id}] repeated the last reply")
+        return True
+
     async def turn(self, text: str, t_input: float, stt_ms: int | None = None) -> None:
         lang = language_mod.detect(text)
+        if caller_mode.asks_to_repeat(text) and await self.repeat_last(text):
+            return
         await self.send("transcript", text=text, language=lang)
         if is_goodbye(text):
             await self.send("delta", text=farewell(lang))
-            await self.play(_cache[f"farewell:{lang}"])
+            await self.play(self.clips(f"farewell:{lang}"))
             await self.finish("goodbye")
             return
         if len(self.session.turns) >= MAX_TURNS:
             await self.send("error", message="This demo call has reached its turn limit. Hang up to get the summary.")
             return
         await self.send("status", state="thinking")
+        was_elderly = self.session.elderly
 
         out: asyncio.Queue = asyncio.Queue()
         put = lambda *item: self.loop.call_soon_threadsafe(out.put_nowait, item)
@@ -233,7 +299,9 @@ class Call:
                 if not first_text.wait(wait):
                     put("filler", lang)
                 while (s := sentences.get()) is not None:
-                    put("audio", s, wav_bytes(tts.synthesize(s)))
+                    # read per sentence: "please speak slowly" turns elderly mode on before the reply is spoken
+                    speed = caller_mode.ELDERLY_SPEED if self.session.elderly else 1.0
+                    put("audio", s, wav_bytes(tts.synthesize(s, speed=speed)))
             except Exception as e:
                 put("tts_error", f"speech synthesis failed: {type(e).__name__}: {e}")
             finally:
@@ -242,7 +310,7 @@ class Call:
         threading.Thread(target=llm_worker, daemon=True).start()
         threading.Thread(target=tts_worker, daemon=True).start()
 
-        record, first_audio_ms, llm_done, tts_done = None, None, False, False
+        record, first_audio_ms, llm_done, tts_done, spoken = None, None, False, False, []
         while not (llm_done and tts_done):
             kind, *rest = await out.get()
             if kind == "delta":
@@ -252,8 +320,9 @@ class Call:
                     first_audio_ms = round((time.perf_counter() - t_input) * 1000)
                     await self.send("status", state="speaking")
                 if kind == "filler":
-                    await self.play(_cache[f"filler:{rest[0]}"], filler=True)
+                    await self.play(self.clips(f"filler:{rest[0]}"), filler=True)
                 else:
+                    spoken.append((rest[0], rest[1]))
                     await self.play([(rest[0], rest[1])])
             elif kind == "record":
                 record, llm_done = rest[0], True
@@ -264,6 +333,8 @@ class Call:
             elif kind == "tts_done":
                 tts_done = True
 
+        if record and spoken:
+            self.last_reply = (record.get("assistant_text", ""), spoken)
         lat = (record or {}).get("latency_ms", {})
         timings = {"stt_ms": stt_ms, "retrieval_ms": lat.get("retrieval"), "retrieval_detail": lat.get("retrieval_detail"),
                    "first_text_ms": lat.get("llm_first_text"),
@@ -273,6 +344,9 @@ class Call:
             f"model={(record or {}).get('model')} stop={(record or {}).get('stop_reason')}")
         await self.send("turn_done", timings={**timings},
             tools=[c["name"] for c in (record or {}).get("tool_calls", [])], model=(record or {}).get("model"))
+        if self.session.elderly and not was_elderly:
+            await self.send("elderly", on=True, auto=True)
+        await self.track(text)
         await self.maybe_offer_handoff(text, (record or {}).get("assistant_text", ""))
         await self.send("status", state="idle")
 
@@ -282,7 +356,8 @@ class Call:
             return
         if handoff.ASK_RE.search(caller_text) or handoff.OFFER_RE.search(reply):
             self.handoff_offered = True
-            await self.send("handoff_offer", available=not _desk.busy())
+            await self.send("handoff_offer", available=True, department=self.department,
+                            department_label=departments.label(self.department))
 
     async def _try_send(self, kind: str, **payload) -> None:
         try:
@@ -292,110 +367,197 @@ class Call:
 
     async def _say(self, kind: str) -> None:
         try:
-            await self.play(_cache[f"handoff_{kind}:{self.session.language}"])
+            await self.play(self.clips(f"handoff_{kind}:{self.session.language}"))
         except Exception:
             pass
 
-    async def request_handoff(self) -> None:
-        """Ring the rep: Telegram briefing with a one-time join link, hold message for the caller."""
-        if not (self.handoff_offered and handoff.enabled()) or _desk.busy():
-            await self.send("handoff_result", status="busy", duration_s=0)
-            await self._say("busy")
-            await self.send("status", state="idle")
-            return
-        token = _desk.ring(self)
-        self.handoff = {"requested_at": time.time(), "status": "ringing"}
-        # The hold message first (the caller hears something at once), then the briefing, then "ringing": the page
-        # starts its ringback only after the queued hold message has finished playing.
-        await self._say("hold")
-        link, has_turns = handoff.join_link(token), bool(self.session.turns)
-        # The briefing goes out at once; the summary of the call so far takes a few seconds, so it is added to
-        # the same Telegram message (and the rep page) when it is ready.
-        sent = await asyncio.to_thread(notify.telegram.send_html,
-                                       handoff.briefing(self.session, link, summary_pending=has_turns))
-        log(f"[{self.session.call_id}] handoff ringing the rep (telegram {'sent' if sent else 'FAILED'})")
-        if sent and has_turns:
-            asyncio.create_task(self._brief_with_summary(link, sent))
-        if not sent:
-            _desk.free()
-            self.handoff["status"] = "rep not reachable"
-            await self.send("handoff_result", status="busy", duration_s=0)
-            await self._say("busy")
-            await self.send("status", state="idle")
-            return
-        await self.send("handoff_ringing", wait_s=handoff.RING_TIMEOUT_S)
-        asyncio.create_task(self._ring_timeout(token))
+    # ---------- talk to a person: route, ring the department's tab, relay, or offer a callback ----------
 
-    async def _brief_with_summary(self, link: str, message_id: int) -> None:
+    async def request_handoff(self) -> None:
+        if not (self.handoff_offered and handoff.enabled()) or self.transfer is not None or self.ended:
+            return
+        dept, why = departments.route_session(self.session)
+        t = console_mod.Transfer(self, dept, why)
+        _hub.transfers[self.session.call_id] = t
+        self.handoff = {"requested_at": time.time(), "status": "ringing", "department": dept}
+        log(f"[{self.session.call_id}] handoff -> {dept} ({why}); agents on duty: {_hub.on_duty()[dept]}")
+        # Nobody could possibly pick up: no agent on duty for it and no Telegram ping. Don't make the caller hold.
+        if not _hub.can_answer(dept) and not notify.telegram.enabled(dept):
+            _hub.transfers.pop(self.session.call_id, None)
+            self.handoff["status"] = "nobody on duty"
+            await self.send("handoff_result", status="nobody on duty", duration_s=0)
+            await self.offer_callback(dept)
+            return
+        t.ticket_id = tickets.create(dept, "handover", "Caller waiting for a person", status="open",
+                                     call_id=self.session.call_id, pnr=self.session.caller_details.get("pnr"),
+                                     language=self.session.language, elderly=self.session.elderly,
+                                     detail=f"Routed here: {why}.")["id"]
+        # The hold message first (the caller hears something at once), then "ringing": the page starts its
+        # ringback only after the queued hold message has finished playing.
+        await self._say("hold")
+        await self.send("handoff_ringing", wait_s=handoff.RING_TIMEOUT_S, department=dept,
+                        department_label=departments.label(dept))
+        await _hub.push_transfer(t)
+        asyncio.create_task(self._notify_department(t, dept))
+        if self.session.turns:
+            asyncio.create_task(self._brief_with_summary(t))
+        asyncio.create_task(self._ring_timeout(t))
+
+    async def _notify_department(self, t: "console_mod.Transfer", dept: str) -> None:
+        """Telegram ping for the department (optional): a briefing with a link to its console tab."""
+        if not notify.telegram.enabled(dept):
+            return
+        link = handoff.console_link(dept) if handoff.public_url() else ""
+        msg_id = await asyncio.to_thread(notify.telegram.send_html,
+                                         handoff.briefing(self.session, link, t.summary,
+                                                          summary_pending=bool(self.session.turns) and not t.summary,
+                                                          department=dept), dept)
+        log(f"[{self.session.call_id}] telegram ping to {dept}: {'sent' if msg_id else 'FAILED'}")
+        if msg_id:
+            t.telegram[dept] = msg_id
+
+    async def _brief_with_summary(self, t: "console_mod.Transfer") -> None:
         t0 = time.perf_counter()
         try:
             summary = await asyncio.to_thread(summary_mod.summarise_so_far, self.session)
         except Exception as e:
             log(f"[{self.session.call_id}] handoff summary failed: {type(e).__name__}: {e}")
             summary = None
-        # On failure, still replace the "on its way" line (the message then shows the last exchanges instead).
-        await asyncio.to_thread(notify.telegram.edit_html, message_id, handoff.briefing(self.session, link, summary))
         log(f"[{self.session.call_id}] handoff summary {'added' if summary else 'unavailable'} "
             f"({round((time.perf_counter() - t0) * 1000)} ms)")
-        if not summary:
-            return
-        self.handoff_summary = summary
-        if _desk.call is self and _desk.rep is not None:
-            try:
-                await _desk.rep.send_text(json.dumps({"type": "summary", **handoff.summary_data(summary)}, ensure_ascii=False))
-            except Exception:
-                pass
+        t.summary = summary
+        if self.transfer is t:
+            await _hub.push_transfer(t)
+        if summary and t.ticket_id:
+            tickets.update(t.ticket_id, summary=handoff.summary_data(summary))
+        for dept, msg_id in list(t.telegram.items()):
+            # On failure, still replace the "on its way" line (the message then shows the last exchanges instead).
+            link = handoff.console_link(dept) if handoff.public_url() else ""
+            await asyncio.to_thread(notify.telegram.edit_html, msg_id,
+                                    handoff.briefing(self.session, link, summary, department=dept), dept)
 
-    async def _ring_timeout(self, token: str) -> None:
+    async def _ring_timeout(self, t: "console_mod.Transfer") -> None:
         await asyncio.sleep(handoff.RING_TIMEOUT_S)
-        if _desk.matches(token) and _desk.status == "ringing":
+        if self.transfer is t and t.status == "ringing":
             await self.end_handoff("no answer")
 
-    async def handoff_answered(self) -> None:
-        token = _desk.token
-        self.handoff.update(status="live", answered_at=time.time())
-        log(f"[{self.session.call_id}] handoff answered by the rep")
-        await self._try_send("handoff_live", max_s=handoff.max_seconds())
-        asyncio.create_task(self._time_limit(token))
+    async def handoff_answered(self, agent: "console_mod.Agent") -> None:
+        t = self.transfer
+        t.status, t.agent, t.answered_at = "live", agent, time.time()
+        agent.transfer = t
+        self.handoff.update(status="live", answered_at=t.answered_at, agent=agent.name, department=t.department)
+        log(f"[{self.session.call_id}] handoff answered by {agent.name} ({t.department})")
+        await agent.send("live", call_id=self.session.call_id, max_s=handoff.max_seconds())
+        await self._try_send("handoff_live", max_s=handoff.max_seconds(), agent=agent.name,
+                             department_label=departments.label(t.department))
+        await _hub.push_transfer(t)
+        if t.ticket_id:
+            tickets.update(t.ticket_id, title=f"Talking to {agent.name}", note=f"Answered by {agent.name}")
+        asyncio.create_task(self._time_limit(t))
 
-    async def _time_limit(self, token: str) -> None:
+    async def _time_limit(self, t: "console_mod.Transfer") -> None:
         await asyncio.sleep(handoff.max_seconds())
-        if _desk.matches(token) and _desk.status == "live":
+        if self.transfer is t and t.status == "live":
             await self.end_handoff("time limit")
 
     async def end_handoff(self, reason: str) -> None:
-        """End a ringing or live transfer, tell both sides, and hand the caller back to AirGenie."""
-        if _desk.call is not self:
+        """End a ringing or live transfer, tell both sides, and hand the caller back to AirGenie (offering a
+        callback when nobody picked up)."""
+        t = _hub.transfers.pop(self.session.call_id, None)
+        if t is None:
             return
-        rep, was_live = _desk.rep, _desk.status == "live"
-        _desk.free()
+        was_live = t.status == "live"
         h = self.handoff
         if was_live:
-            h.update(status="completed", duration_s=round(time.time() - h["answered_at"]), ended_by=reason)
+            h.update(status="completed", duration_s=round(time.time() - t.answered_at), ended_by=reason)
         else:
             h["status"] = reason
         log(f"[{self.session.call_id}] handoff ended: {reason} ({h.get('duration_s', 0)} s live)")
-        if rep is not None:
-            try:
-                await rep.send_text(json.dumps({"type": "ended", "reason": reason}))
-            except Exception:
-                pass
-        if not self.ended:
-            await self._try_send("handoff_result", status=h["status"], duration_s=h.get("duration_s", 0))
-            # "busy" only when the team didn't pick up; a caller who stopped waiting is simply back with AirGenie.
-            await self._say("back" if was_live or reason.startswith("caller") else "busy")
+        if t.agent is not None:
+            t.agent.transfer = None
+            await t.agent.send("ended", call_id=self.session.call_id, reason=reason)
+        await _hub.broadcast({"type": "transfer_gone", "call_id": self.session.call_id, "reason": reason})
+        if t.ticket_id:
+            if was_live:
+                tickets.update(t.ticket_id, status="done", title=f"Spoke with {h.get('agent', 'an agent')} "
+                               f"for {h['duration_s']} s", note=f"Ended: {reason}")
+            else:
+                tickets.update(t.ticket_id, status="closed", title="Caller stopped waiting" if reason.startswith("caller")
+                               else "Nobody answered in time", note=f"Ended: {reason}")
+        if self.ended:
+            return
+        await self._try_send("handoff_result", status=h["status"], duration_s=h.get("duration_s", 0))
+        if reason == "caller chose a callback":
+            return  # book_callback speaks next
+        if was_live or reason.startswith("caller"):
+            await self._say("back")
             await self._try_send("status", state="idle")
+        else:  # nobody picked up: offer a callback instead of more hold
+            await self.offer_callback(t.department)
+
+    # ---------- callback instead of hold ----------
+
+    def known_phone(self) -> str | None:
+        pnr = self.session.caller_details.get("pnr")
+        return records.changes(pnr).get("contact", {}).get("phone") if pnr else None
+
+    async def offer_callback(self, dept: str) -> None:
+        self.callback_offered = True
+        self.handoff["department"] = dept
+        await self._try_send("callback_offer", department=dept, department_label=departments.label(dept),
+                             phone=self.known_phone())
+        await self._say("callback_offer")
+        await self._try_send("status", state="idle")
+
+    async def book_callback(self, phone: str, when: str) -> None:
+        number = records.normalize_phone(str(phone or ""))
+        if not number:
+            await self.send("callback_invalid", message="That doesn't look like a mobile number. Please check it.")
+            return
+        if self.transfer is not None:  # "call me back instead" while it was still ringing
+            await self.end_handoff("caller chose a callback")
+        dept = self.handoff.get("department") or departments.route_session(self.session)[0]
+        when = str(when or "as soon as possible")[:40]
+        brief = None
+        if self.session.turns:
+            try:
+                brief = await asyncio.to_thread(summary_mod.summarise_so_far, self.session)
+            except Exception as e:
+                log(f"[{self.session.call_id}] callback summary failed: {type(e).__name__}: {e}")
+        ticket = tickets.create(dept, "callback", f"Call back {number} ({when})", status="open",
+                                call_id=self.session.call_id, pnr=self.session.caller_details.get("pnr"),
+                                phone=number, when=when, language=self.session.language, elderly=self.session.elderly,
+                                summary=handoff.summary_data(brief),
+                                detail="Nobody was free, so the caller booked a callback instead of holding.")
+        self.handoff.update(status="callback booked", callback=number, callback_ticket=ticket["id"])
+        self.callback_offered = False
+        log(f"[{self.session.call_id}] callback booked for {dept} ({when})")
+        await self.send("callback_booked", phone=number, when=when, department_label=departments.label(dept))
+        if notify.telegram.enabled(dept):
+            from html import escape as h
+
+            link = handoff.console_link(dept) if handoff.public_url() else ""
+            text = (f"🔁 <b>{h(departments.label(dept))}: callback booked</b>\nCall back <b>{h(number)}</b>, {h(when)}."
+                    + (f"\n\n{h(brief['narrative_summary'])}" if brief else "")
+                    + (f'\n\n<a href="{h(link)}">Open the {h(departments.label(dept))} tab</a>' if link else ""))
+            asyncio.create_task(asyncio.to_thread(notify.telegram.send_html, text, dept))
+        await self._say("callback_booked")
+        await self.send("status", state="idle")
+
+    # ---------- hang-up ----------
 
     async def finish(self, reason: str) -> None:
         if self.ended:
             return
         self.ended = True
+        await _hub.end_call(self.session.call_id)
         if not self.session.turns:
             await self.send("summary", summary=None, notify=None)
             return
         await self.send("status", state="summarising")
         summary = await asyncio.to_thread(end_call, self.session, reason)
         _add_handoff(summary, self)
+        _summary_ticket(summary, self)
         sent = await asyncio.to_thread(notify.send_summary, summary) if summary else None
         log(f"[{self.session.call_id}] ended ({reason}): summary={'yes' if summary else 'no'} "
             f"sent={(sent or {}).get('sent')} {(sent or {}).get('error') or ''}")
@@ -407,19 +569,37 @@ def _add_handoff(summary: dict | None, call: "Call") -> None:
     h = call.handoff
     if summary is None or not h:
         return
+    dept = departments.label(h.get("department"))
     if h.get("status") == "completed":
-        summary["handoff"] = f"yes, spoke for {h.get('duration_s', 0)} s"
+        summary["handoff"] = f"yes ({dept}), spoke for {h.get('duration_s', 0)} s"
+    elif h.get("status") == "callback booked":
+        summary["handoff"] = f"callback booked with {dept} ({h.get('callback')})"
     else:
-        summary["handoff"] = f"requested, not answered ({h.get('status', 'cancelled')})"
+        summary["handoff"] = f"requested ({dept}), not answered ({h.get('status', 'cancelled')})"
+
+
+def _summary_ticket(summary: dict | None, call: "Call") -> None:
+    """The end-of-call summary goes to the department the call was routed to."""
+    if summary is None:
+        return
+    dept = call.handoff.get("department") or departments.route_session(call.session)[0]
+    needs_person = bool(summary.get("escalation_recommended") or summary.get("unresolved"))
+    tickets.create(dept, "call_summary", (summary.get("caller_intents") or ["Call with AirGenie"])[0][:120],
+                   status="open" if needs_person else "done", call_id=call.session.call_id,
+                   pnr=call.session.caller_details.get("pnr"), language=call.session.language,
+                   elderly=call.session.elderly, detail=summary.get("narrative_summary", ""),
+                   summary=handoff.summary_data(summary), handoff=summary.get("handoff"))
 
 
 async def _finish_in_background(call: "Call") -> None:
     """Socket closed without a hang-up: still save the summary and send it on."""
+    await _hub.end_call(call.session.call_id)
     if call.ended or not call.session.turns:
         return
     call.ended = True
     summary = await asyncio.to_thread(end_call, call.session, "browser closed")
     _add_handoff(summary, call)
+    _summary_ticket(summary, call)
     sent = await asyncio.to_thread(notify.send_summary, summary) if summary else None
     log(f"[{call.session.call_id}] ended (socket closed): sent={(sent or {}).get('sent')} {(sent or {}).get('error') or ''}")
 
@@ -444,34 +624,47 @@ async def ws_call(ws: WebSocket):
             msg = await ws.receive()
             if msg["type"] == "websocket.disconnect":
                 break
+            t = call.transfer
             if msg.get("bytes") is not None:
-                if _desk.call is call and _desk.status == "live":
-                    try:  # live with a person: relay the caller's voice to the rep
-                        await _desk.rep.send_bytes(msg["bytes"])
+                if t is not None and t.status == "live":
+                    try:  # live with a person: relay the caller's voice to the agent
+                        await t.agent.ws.send_bytes(msg["bytes"])
                     except Exception:
                         pass
-                elif not call.ended and _desk.call is not call:
+                elif not call.ended and t is None:
                     await call.utterance(msg["bytes"])
                 continue
             data = json.loads(msg.get("text") or "{}")
-            if data.get("type") == "start":
+            kind = data.get("type")
+            if kind == "start":
+                call.session.elderly = bool(data.get("elderly"))
                 await call.send("ready", call_id=call.session.call_id, summaries=notify.channel())
                 await call.send("delta", text=GREETING)
                 await call.send("status", state="speaking")
-                await call.play(_cache["greeting"])
+                await call.play(call.clips("greeting"))
                 await call.send("turn_done", timings=None, tools=[], model=None)
                 await call.send("status", state="idle")
-            elif data.get("type") == "text" and not call.ended and _desk.call is not call:
+                await call.track()
+            elif kind == "text" and not call.ended and t is None:
                 text = str(data.get("text", "")).strip()[:MAX_TEXT_CHARS]
                 if text:
                     await call.turn(text, time.perf_counter())
-            elif data.get("type") == "end":
+            elif kind == "elderly":
+                await call.set_elderly(bool(data.get("on")))
+            elif kind == "repeat" and not call.ended and t is None:
+                if not await call.repeat_last():
+                    await call.send("status", state="idle")
+            elif kind == "end":
                 await call.end_handoff("caller hung up")
                 await call.finish("hung up")
-            elif data.get("type") == "handoff_request" and not call.ended:
+            elif kind == "handoff_request" and not call.ended:
                 await call.request_handoff()
-            elif data.get("type") == "handoff_end":
+            elif kind == "handoff_end":
                 await call.end_handoff("caller ended")
+            elif kind == "callback_request" and not call.ended:
+                await call.book_callback(data.get("phone"), data.get("when"))
+            elif kind == "callback_decline":
+                call.callback_offered = False
     except WebSocketDisconnect as e:
         close_reason = f"disconnect code={e.code}"
     except Exception as e:  # anything else would drop the line silently: log it
@@ -487,59 +680,90 @@ async def ws_call(ws: WebSocket):
 
 
 async def _close_call(call: "Call") -> None:
-    if _desk.call is call:
+    if call.transfer is not None:
         call.ended = True  # don't try to talk to a closed page
         await call.end_handoff("caller left")
         call.ended = False
     await _finish_in_background(call)
 
 
-@app.websocket("/ws/rep")
-async def ws_rep(ws: WebSocket):
-    """The support rep's side of a transfer, opened from the Telegram link (rep.html#t=<token>)."""
+@app.websocket("/ws/console")
+async def ws_console(ws: WebSocket):
+    """An agent's operations console (web/console.html#k=<CONSOLE_KEY>): department queues, tickets, records, and
+    the live audio of a transfer the agent answered. Protocol in ops/console.py."""
     await ws.accept()
     try:
         first = json.loads(await ws.receive_text())
     except (WebSocketDisconnect, ValueError):
         return
-    if (first.get("type") != "join" or not _desk.matches(first.get("token")) or _desk.status != "ringing"
-            or _desk.rep is not None):
-        await ws.send_text(json.dumps({"type": "invalid", "message": "This link has expired or was already used."}))
+    if first.get("type") != "hello" or not handoff.key_ok(first.get("key")):
+        await ws.send_text(json.dumps({"type": "invalid", "message": "This console link is missing its key or the key "
+                                                                     "is wrong. Use the link from the server log or Telegram."}))
         await ws.close()
         return
-    _desk.rep, call = ws, _desk.call
-    left = max(0, round(handoff.RING_TIMEOUT_S - (time.time() - _desk.since)))
-    await ws.send_text(json.dumps({"type": "briefing", "wait_left_s": left,
-                                   **handoff.briefing_data(call.session, call.handoff_summary)}, ensure_ascii=False))
-    log(f"[{call.session.call_id}] rep opened the join link")
+    agent = console_mod.Agent(ws, first.get("name"))
+    if isinstance(first.get("departments"), list):
+        agent.on_duty = {d for d in first["departments"] if d in departments.DEPARTMENTS}
+    _hub.agents.add(agent)
+    log(f"[console] {agent.name} connected, on duty for {sorted(agent.on_duty)}")
+    await agent.send("snapshot", **_hub.snapshot())
+    await _hub.push_agents()
     try:
         while True:
             msg = await ws.receive()
             if msg["type"] == "websocket.disconnect":
                 break
+            t = agent.transfer
             if msg.get("bytes") is not None:
-                if _desk.call is call and _desk.status == "live":
-                    try:  # relay the rep's voice to the caller
-                        await call.ws.send_bytes(msg["bytes"])
+                if t is not None and t.status == "live":
+                    try:  # relay the agent's voice to the caller
+                        await t.call.ws.send_bytes(msg["bytes"])
                     except Exception:
                         pass
                 continue
-            kind = json.loads(msg.get("text") or "{}").get("type")
-            if kind == "answer" and _desk.call is call and _desk.status == "ringing":
-                _desk.status = "live"
-                await ws.send_text(json.dumps({"type": "live", "max_s": handoff.max_seconds()}))
-                await call.handoff_answered()
-            elif kind == "end":
-                await call.end_handoff("rep ended")
-                break
+            data = json.loads(msg.get("text") or "{}")
+            kind = data.get("type")
+            if kind == "duty" and isinstance(data.get("departments"), list):
+                agent.on_duty = {d for d in data["departments"] if d in departments.DEPARTMENTS}
+                await _hub.push_agents()
+            elif kind == "answer":
+                target = _hub.transfers.get(str(data.get("call_id")))
+                if agent.transfer is not None:
+                    await agent.send("notice", message="Finish your current call first.")
+                elif target is None or target.status != "ringing":
+                    await agent.send("notice", message="That caller is no longer waiting.")
+                else:
+                    await target.call.handoff_answered(agent)
+            elif kind == "end" and t is not None:
+                await t.call.end_handoff("agent ended")
+            elif kind == "move":
+                target, dept = _hub.transfers.get(str(data.get("call_id"))), data.get("department")
+                if target is not None and dept in departments.DEPARTMENTS and dept != target.department:
+                    old, target.department = target.department, dept
+                    target.why = f"moved from {departments.label(old)} by {agent.name}"
+                    target.call.handoff["department"] = dept
+                    if target.ticket_id:
+                        tickets.update(target.ticket_id, department=dept, note=target.why)
+                    await _hub.push_transfer(target)
+                    if target.status == "ringing":
+                        asyncio.create_task(target.call._notify_department(target, dept))
+            elif kind == "ticket":
+                if data.get("status") in ("open", "done", "closed") or data.get("note"):
+                    fields = {"status": data["status"]} if data.get("status") in ("open", "done", "closed") else {}
+                    note = str(data.get("note") or "").strip()[:300] or (f"Marked {data.get('status')} by {agent.name}"
+                                                                         if fields else None)
+                    tickets.update(str(data.get("id")), note=note, **fields)
+            elif kind == "reset_records":
+                await asyncio.to_thread(records.clear)
+                log(f"[console] {agent.name} reset the demo records")
     except WebSocketDisconnect:
         pass
     finally:
-        if _desk.rep is ws:
-            if _desk.status == "live":
-                await call.end_handoff("rep disconnected")
-            else:
-                _desk.rep = None  # still ringing: the rep may reopen the link
+        _hub.agents.discard(agent)
+        if agent.transfer is not None and agent.transfer.status == "live":
+            await agent.transfer.call.end_handoff("agent disconnected")
+        log(f"[console] {agent.name} disconnected")
+        await _hub.push_agents()
 
 
 app.mount("/", StaticFiles(directory=ROOT / "web", html=True), name="web")
@@ -547,8 +771,6 @@ app.mount("/", StaticFiles(directory=ROOT / "web", html=True), name="web")
 
 if __name__ == "__main__":
     import uvicorn
-
-    import os
 
     # PORT must match where the tunnel forwards (ngrok http 8080 -> PORT=8080).
     uvicorn.run(app, host="127.0.0.1", port=int(os.getenv("PORT", "8080")), ws_ping_interval=20, ws_ping_timeout=30)

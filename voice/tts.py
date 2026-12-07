@@ -72,13 +72,13 @@ def _hindi():
     return KPipeline(lang_code="h", repo_id="hexgrad/Kokoro-82M", model=_english().model)
 
 
-def synthesize(text: str, voice: str | None = None) -> np.ndarray:
-    """Float32 mono audio at CONFIG.tts_rate for one piece of text."""
+def synthesize(text: str, voice: str | None = None, speed: float = 1.0) -> np.ndarray:
+    """Float32 mono audio at CONFIG.tts_rate for one piece of text. speed < 1 speaks more slowly (elderly mode)."""
     hindi = is_hindi(text) or (voice or "").startswith(("hf_", "hm_"))
     pipeline = _hindi() if hindi else _english()
     voice = voice or (CONFIG.tts_voice_hindi if hindi else CONFIG.tts_voice)
     with LOCK:
-        chunks = [r.audio for r in pipeline(normalize(text), voice=voice) if r.audio is not None]
+        chunks = [r.audio for r in pipeline(normalize(text), voice=voice, speed=speed) if r.audio is not None]
     if not chunks:
         return np.zeros(0, dtype=np.float32)
     return np.concatenate([np.asarray(c, dtype=np.float32) for c in chunks])
