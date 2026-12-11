@@ -13,6 +13,7 @@ _results = []
 def _no_llm_warm_up(monkeypatch):
     """Tests are offline: calls opened through server.app must not send the real call-start warm-up request."""
     monkeypatch.setattr("server.Call.warm_llm", lambda self: None, raising=False)
+    monkeypatch.setattr("server.warm_search", lambda: None, raising=False)  # would load the 2 GB embedder per test
 
 
 def pytest_runtest_logreport(report):

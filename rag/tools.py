@@ -328,6 +328,13 @@ def find_booking_in_speech(texts: list[str]) -> tuple[str, str] | None:
             for p in b["passengers"]:
                 if re.search(rf"\b{re.escape(p['last_name'])}\b", joined, re.I):
                     return pnr, p["last_name"]
+                # Spelled differently by speech recognition ("Kureshi", "कुरैशी"): match by sound, but only for
+                # names with 3+ consonant sounds. Short skeletons ("Vr" for Iyer) also match common words
+                # ("aur"); those are left to the model's get_booking call, which passes only the name.
+                sound = name_sound(p["last_name"])
+                if len(sound.lstrip("V")) >= 3 and any(
+                        name_sound(w) == sound for w in re.findall(r"[A-Za-z\u0900-\u097F]+", joined)):
+                    return pnr, p["last_name"]
     return None
 
 
@@ -340,13 +347,49 @@ def _hours_between(a: str, b: str) -> float:
 INDIAN_AIRPORTS = {"DEL", "BOM", "BLR", "HYD", "MAA", "CCU", "GAU", "PNQ", "GOI", "AMD", "COK", "JAI", "LKO"}
 
 
+# ---- last names as they sound: callers' names arrive via speech recognition, in any spelling or script ----
+_DEVANAGARI = {
+    "क": "k", "ख": "k", "ग": "g", "घ": "g", "च": "C", "छ": "C", "ज": "j", "झ": "j", "ट": "t", "ठ": "t", "ड": "d",
+    "ढ": "d", "ण": "n", "त": "t", "थ": "t", "द": "d", "ध": "d", "न": "n", "प": "p", "फ": "f", "ब": "b", "भ": "b",
+    "म": "m", "य": "y", "र": "r", "ल": "l", "व": "v", "श": "s", "ष": "s", "स": "s", "ह": "h", "ड़": "r", "ढ़": "r",
+    "क़": "k", "ख़": "k", "ग़": "g", "ज़": "j", "फ़": "f", "य़": "y",
+    "अ": "a", "आ": "a", "इ": "i", "ई": "i", "उ": "u", "ऊ": "u", "ए": "e", "ऐ": "e", "ओ": "o", "औ": "o", "ऋ": "r",
+    "ा": "a", "ि": "i", "ी": "i", "ु": "u", "ू": "u", "े": "e", "ै": "e", "ो": "o", "ौ": "o", "ृ": "r",
+}
+_LATIN_SOUNDS = [("ph", "f"), ("ch", "C"), ("sh", "s"), ("kh", "k"), ("gh", "g"), ("th", "t"), ("dh", "d"),
+                 ("bh", "b"), ("jh", "j"), ("h", ""), ("q", "k"), ("c", "k"), ("w", "v"), ("z", "j"), ("x", "ks")]
+
+
+def name_sound(name: str) -> str:
+    """A last name reduced to its consonant skeleton, so spellings and scripts that sound alike compare equal:
+    Qureshi / Kureshi / Quraishi / कुरैशी -> "krs", Iyer / Ayyar / अय्यर -> "Vr", Das / Daas / दास -> "ds".
+    A leading vowel counts as "V"; other vowels, "y" and "h" are dropped; doubled letters count once. The "ch"
+    sound is kept as "C" so it stays apart from "k"."""
+    text = name.strip()
+    if any("\u0900" <= ch <= "\u097f" for ch in text):
+        text = text.replace("ड\u093c", "र").replace("ढ\u093c", "र").replace("\u093c", "")  # ड़ ढ़ sound like r
+        text = "".join(_DEVANAGARI.get(ch, ch) for ch in text)
+    else:
+        text = text.lower()
+        for a, b in _LATIN_SOUNDS:
+            text = text.replace(a, b)
+    text = "".join(ch for ch in text if ch.isalpha() and ch != "h")
+    lead = "V" if text[:1] in tuple("aeiouy") else ""
+    skeleton = [ch for ch in text if ch not in "aeiouy"]
+    return lead + "".join(ch for i, ch in enumerate(skeleton) if i == 0 or ch != skeleton[i - 1])
+
+
+def same_last_name(heard: str, on_booking: str) -> bool:
+    return heard.strip().lower() == on_booking.lower() or (bool(name_sound(heard)) and name_sound(heard) == name_sound(on_booking))
+
+
 def get_booking(pnr: str, last_name: str | None) -> dict:
     bookings = _load_bookings()
     key = normalize_pnr(pnr)
     if not last_name:
         return {"found": False, "need_more_information": ["the passenger's last name on the booking"]}
     b = bookings.get(key)
-    if b is None or not any(p["last_name"].lower() == last_name.strip().lower() for p in b["passengers"]):
+    if b is None or not any(same_last_name(last_name, p["last_name"]) for p in b["passengers"]):
         # Same answer for a wrong PNR and a wrong name, so the lookup can't be used to probe bookings.
         return {"found": False, "reason": f"No booking matches PNR {key} with last name {last_name}. Ask the caller to check both."}
     segments = []

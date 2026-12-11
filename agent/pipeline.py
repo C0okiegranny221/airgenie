@@ -22,7 +22,35 @@ def run_turn(session: CallSession, agent, text: str):
     session.add_user_turn(text, r.chunks, build_query(text, previous, session.caller_details), extra, prefetched)
     session.pending_latency = {"retrieval": round((time.perf_counter() - t0) * 1000),
                                "retrieval_detail": {"prep": round((t1 - t0) * 1000), **r.timings_ms}}
-    yield from strip_tags(agent.respond(session))
+    yield from redact_contacts(strip_tags(agent.respond(session)))
+
+
+# Phone numbers and emails, Indian formats: landline with STD code ("0124-4973838"), +91 and 10-digit mobiles,
+# 1800 toll-free, and email addresses. PNRs, flight numbers, amounts and times don't match.
+CONTACT_RE = re.compile(
+    r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
+    r"|\+?91[\s-]?\d{5}[\s-]?\d{5}(?!\d)"
+    r"|(?<!\d)0\d{2,4}[\s-]\d{6,8}(?!\d)"
+    r"|(?<!\d)1800[\s-]?\d{3}[\s-]?\d{3,4}(?!\d)"
+    r"|(?<![\d,.])[6-9]\d{9}(?![\d,])")
+# The unfinished end of a streamed piece: its last word, plus a number before it that may continue ("0124 497…").
+_TRAILING_TOKEN_RE = re.compile(r"(?:\+?\d[\d\s-]*\s)?\S*$")
+
+
+def redact_contacts(pieces):
+    """This is a demo, not IndiGo: never read out a real phone number or email (2026-12-11: AirGenie gave IndiGo's
+    call-centre numbers and email). Policy passages are redacted before the model sees them (session.py); this
+    catches anything the model writes from memory. The last, possibly unfinished word of each piece (and a number
+    before it) is held back until the next piece, so an address or number split across pieces is still caught."""
+    held = ""
+    for piece in pieces:
+        text = held + piece
+        m = _TRAILING_TOKEN_RE.search(text)
+        held, text = (text[m.start():], text[:m.start()]) if m and m.start() < len(text) else ("", text)
+        if text := CONTACT_RE.sub("", text):
+            yield text
+    if held:
+        yield CONTACT_RE.sub("", held)
 
 
 TAG_RE = re.compile(r"</?[a-z_]+>")

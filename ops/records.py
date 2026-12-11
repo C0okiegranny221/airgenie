@@ -188,11 +188,12 @@ def _record(pnr: str, field: str, value, summary: str, session=None) -> None:
 
 def _verify(pnr: str, last_name: str):
     """(booking, None) or (None, error result). Same answer for a wrong PNR and a wrong name, as in get_booking."""
-    from rag.tools import normalize_pnr
+    from rag.tools import normalize_pnr, same_last_name
 
     key = normalize_pnr(pnr)
     b = _bookings().get(key)
-    if b is None or not last_name or not any(p["last_name"].lower() == last_name.strip().lower() for p in b["passengers"]):
+    # Matched by sound, like get_booking: speech recognition writes "Qureshi" as "Kureshi" or "कुरैशी".
+    if b is None or not last_name or not any(same_last_name(last_name, p["last_name"]) for p in b["passengers"]):
         return None, {"done": False, "reason": f"No booking matches PNR {key} with last name {last_name}. "
                                                "Ask the caller to check both."}
     return b, None

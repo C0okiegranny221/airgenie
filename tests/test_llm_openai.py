@@ -196,3 +196,32 @@ def test_warm_up_sends_the_real_turn_prefix_and_never_raises(monkeypatch):
     monkeypatch.setattr(mod, "model_chain", lambda provider, model: ["primary", "backup"])
     r = OpenAICompatAgent(provider="gemini", client=RateLimitedPrimary([]), model="primary").warm()
     assert r["error"].startswith("RateLimitError") and "primary" in mod._cooling  # first turn will skip it
+
+
+def test_tool_call_cut_off_by_length_is_not_kept_in_history(session):
+    """An assistant message with tool_calls and no tool results after it makes every later request fail."""
+    call = {"index": 0, "id": "call_1", "type": "function", "function": {"name": "get_booking", "arguments": '{"pnr": "M4'}}
+    stream = [chunk({"role": "assistant", "tool_calls": [call]}), chunk({}, finish="length")]
+    agent = OpenAICompatAgent(provider="gemini", client=FakeClient([stream]), model="m")
+    "".join(agent.respond(session))
+    assert not any(m.get("tool_calls") for m in session.api_messages)
+    assert agent.last_turn.tool_calls == []
+
+
+def test_empty_reply_is_not_silence(session):
+    stream = [chunk({}, finish="stop"), chunk(None, usage={"prompt_tokens": 10, "completion_tokens": 0, "total_tokens": 10})]
+    agent = OpenAICompatAgent(provider="gemini", client=FakeClient([stream]), model="m")
+    from agent.prompts import ERROR_LINE
+
+    assert "".join(agent.respond(session)) == ERROR_LINE
+    assert session.api_messages[-1] == {"role": "assistant", "content": ERROR_LINE}
+
+
+def test_error_line_is_in_the_callers_language(session):
+    from agent.prompts import ERROR_LINE_HI
+    from handoff import OFFER_RE
+
+    session.language = "hinglish"
+    agent = OpenAICompatAgent(provider="gemini", client=MidStreamTimeout([]), model="m")
+    assert "".join(agent.respond(session)).endswith(ERROR_LINE_HI)
+    assert OFFER_RE.search(ERROR_LINE_HI)  # still shows "Talk to a person"

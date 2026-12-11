@@ -153,3 +153,31 @@ def test_tag_split_inside_its_content_is_still_dropped():
     from agent.pipeline import strip_tags
 
     assert "".join(strip_tags(iter(["<caller_mode>norm", "al</caller_mode>जी हाँ।"]))) == "जी हाँ।"
+
+
+def test_contact_details_are_never_spoken():
+    from agent.pipeline import CONTACT_RE, redact_contacts
+
+    reply = ("You can reach IndiGo customer support by calling their call centre at 0124-4973838 or 0124-6173838, "
+             "or by emailing customer.experience@goindigo.in. Toll-free 1800 180 3838, mobile +91 9910383838.")
+    for size in (1, 3, 7, 50, 1000):   # however the stream is chunked
+        spoken = "".join(redact_contacts(iter([reply[i:i + size] for i in range(0, len(reply), size)])))
+        assert not any(x in spoken for x in ("4973838", "6173838", "@", "goindigo", "3838", "9910")), (size, spoken)
+        assert spoken.startswith("You can reach IndiGo customer support")
+    keep = "PNR M4D8RT, flight 6E 2341, ₹1,00,000, 15 kg at 10:45 on 2026-10-16, refund of 3200 rupees in 7 days."
+    assert CONTACT_RE.sub("[X]", keep) == keep
+    assert "".join(redact_contacts(iter([keep[i:i + 4] for i in range(0, len(keep), 4)]))) == keep
+
+
+def test_passages_reach_the_model_without_contact_details(tmp_path, monkeypatch):
+    from types import SimpleNamespace as NS
+
+    monkeypatch.setattr("agent.session.CONFIG", NS(calls_dir=tmp_path))
+    from agent.session import CallSession
+
+    s = CallSession()
+    chunk = NS(chunk_id="c1", title="CoC", section="Contact", page=1, doc_id="coc", score=1.0,
+               text="Call 0124-4973838 or write to customer.experience@goindigo.in within 30 days.")
+    s.add_user_turn("customer support?", [chunk])
+    msg = s.api_messages[-1]["content"]
+    assert "4973838" not in msg and "@" not in msg and "within 30 days" in msg

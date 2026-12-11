@@ -51,6 +51,9 @@
   let pendingText = null, pendingMeta = null, dropAudio = false;
   let currentAgent = null, turnSentAt = 0, firstAudioAt = 0, firstDeltaAt = 0, heardTimes = [];
   let elderly = false, hasReply = false, callbackOpen = false;
+  // Between sending a turn and its transcript coming back, anything that arrives still belongs to the previous turn
+  // (the caller talked over it): its text stays in its own row and its timings aren't pinned to the new turn.
+  let awaitingTranscript = false;
 
   /* ---------------- UI helpers ---------------- */
   function icon(name) { return `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`; }
@@ -181,6 +184,8 @@
     get_change_cancellation_rules: "change rules", get_refund_timeline: "refund timeline",
     get_delay_entitlements: "delay entitlements", get_denied_boarding_compensation: "denied-boarding compensation",
     get_cancellation_compensation: "cancellation compensation", get_downgrade_reimbursement: "downgrade refund",
+    request_special_assistance: "assistance request", update_contact_details: "contact details update",
+    request_refund: "refund request",
   };
 
   // The server can finish a turn before its first clip has started playing; wait for it (up to 5 s).
@@ -393,7 +398,7 @@
   function send(obj) { if (ws && ws.readyState === 1) ws.send(typeof obj === "string" || obj instanceof ArrayBuffer ? obj : JSON.stringify(obj)); }
 
   function beginTurn() {
-    currentAgent = null; firstAudioAt = 0; firstDeltaAt = 0; turnSentAt = performance.now();
+    firstAudioAt = 0; firstDeltaAt = 0; turnSentAt = performance.now(); awaitingTranscript = true;
   }
 
   function onMessage(m) {
@@ -407,14 +412,14 @@
         if (m.state !== "speaking" && localState === "connecting") localState = null;
         break;
       case "transcript":
-        dropAudio = false;
+        dropAudio = false; awaitingTranscript = false;
         if (m.text !== lastTyped) addTurn("caller", m.text);
         lastTyped = null;
         currentAgent = null;
         agentRow();
         break;
       case "delta":
-        if (!firstDeltaAt && turnSentAt) firstDeltaAt = performance.now();
+        if (!firstDeltaAt && turnSentAt && !awaitingTranscript) firstDeltaAt = performance.now();
         appendAgentText(m.text);
         break;
       case "audio":
@@ -432,11 +437,12 @@
         if (!m.timings) {                        // the greeting, or a repeat
           currentAgent = null;
           if (pendingText) { const t = pendingText; pendingText = null; sendText(t); }
-        } else {
+        } else if (!awaitingTranscript) {
           pinWhenHeard(currentAgent, m.timings, m.tools);
         }
         break;
       case "nospeech":
+        awaitingTranscript = false;
         if (hands.on) break;                  // a cough or room noise in hands-free mode: just keep listening
         notice("I didn't hear any speech. Tap, say your question, then tap again. If it keeps happening, check that this site can use your microphone.");
         break;
@@ -641,13 +647,15 @@
     els.turns.querySelectorAll(".turn").forEach((t) => t.remove());
     els.empty.hidden = false; els.summary.hidden = true;
     serverState = "offline"; ready = false; currentAgent = null; dropAudio = false; lastTyped = null;
+    awaitingTranscript = false;
   }
 
   els.talk.addEventListener("click", onTalk);
   els.elderly.addEventListener("click", () => setElderly(!elderly, true));
   els.repeat.addEventListener("click", () => {
     player.resume(); player.stop(); dropAudio = false; if (mic.recording) { mic.stop(); localState = null; }
-    beginTurn(); send({ type: "repeat" });
+    beginTurn(); awaitingTranscript = false; currentAgent = null;   // a button repeat gets no transcript
+    send({ type: "repeat" });
   });
   els.callbackInstead.addEventListener("click", () => { callbackOpen = true; els.callbackTeam.textContent = "Book a callback"; render(); els.callbackPhone.focus(); });
   els.callbackNo.addEventListener("click", () => { callbackOpen = false; send({ type: "callback_decline" }); render(); });

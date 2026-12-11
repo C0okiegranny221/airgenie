@@ -72,3 +72,43 @@ def test_booking_carries_computed_disruption_entitlements():
     assert get_booking("Z9F3LW", "Qureshi")["disruption_entitlements"]["computed"]["compensation_inr"] == 10000
     assert get_booking("P5V1CJ", "Das")["disruption_entitlements"]["computed"]["compensation_inr"] == 7600
     assert "disruption_entitlements" not in get_booking("K7Q2PX", "Mehta")  # on time
+
+
+@pytest.mark.parametrize("pnr, heard", [
+    # 2026-12-12: speech recognition and the model spelled these names differently every time
+    ("Z9F3LW", "Kureshi"), ("Z9F3LW", "कुरीशी"), ("Z9F3LW", "Quraishi"), ("Z9F3LW", "qureshi"),
+    ("T2H6NB", "Ayyar"), ("T2H6NB", "Aiyar"), ("T2H6NB", "अय्यर"),
+    ("P5V1CJ", "Daas"), ("P5V1CJ", "दास"),
+    ("M4D8RT", "शर्मा"), ("K7Q2PX", "मेहता"),
+])
+def test_last_name_matches_however_it_was_spelled(pnr, heard):
+    assert get_booking(pnr, heard)["found"]
+
+
+@pytest.mark.parametrize("pnr, heard", [
+    ("Z9F3LW", "Ayyar"), ("Z9F3LW", "Daas"),      # real names, but not on this booking (the call's turns 3 and 4)
+    ("M4D8RT", "Verma"), ("T2H6NB", "Das"), ("P5V1CJ", "Iyer"),
+])
+def test_other_names_still_do_not_open_a_booking(pnr, heard):
+    assert not get_booking(pnr, heard)["found"]
+
+
+def test_prefetch_matches_by_sound_only_for_longer_names():
+    from rag.tools import find_booking_in_speech
+
+    assert find_booking_in_speech(["Hello, mera naam kureshi hai aur mera PNR number Z9F3LW hai."]) == ("Z9F3LW", "Qureshi")
+    # "aur" sounds like Iyer: short names are left to the model's own get_booking call
+    assert find_booking_in_speech(["Mera PNR T2H6NB hai aur mujhe cancel karna hai"]) is None
+    assert find_booking_in_speech(["Mera PNR T2H6NB hai, naam Iyer"]) == ("T2H6NB", "Iyer")
+
+
+def test_booking_changes_accept_the_name_however_it_was_spelled(tmp_path, monkeypatch):
+    from types import SimpleNamespace as NS
+    from ops import records
+
+    monkeypatch.setattr("ops.records.CONFIG", NS(calls_dir=tmp_path))
+    records.reset()
+    b, err = records._verify("Z9F3LW", "Kureshi")
+    assert err is None and b["pnr"] == "Z9F3LW"
+    b, err = records._verify("Z9F3LW", "Ayyar")
+    assert b is None and err["done"] is False

@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 
 import anthropic
 
-from agent.prompts import ERROR_LINE, REFUSAL_LINE, system_prompt
+from agent.prompts import error_line, REFUSAL_LINE, system_prompt
 from agent.session import CallSession
 from config import CONFIG, PROVIDERS
 from rag.tools import TOOL_SCHEMAS, run_tool
@@ -97,7 +97,7 @@ class ClaudeAgent:
                 raise
             except anthropic.APIError as e:
                 result.stop_reason = f"error:{type(e).__name__}"
-                line = (" " if result.text and not result.text.endswith((" ", "\n")) else "") + ERROR_LINE
+                line = (" " if result.text and not result.text.endswith((" ", "\n")) else "") + error_line(session.language)
                 result.text += line
                 yield line
                 session.add_message({"role": "assistant", "content": [{"type": "text", "text": line.strip()}]})

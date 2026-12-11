@@ -19,7 +19,7 @@ import httpx
 import openai
 
 from agent.llm import MAX_TOOL_ROUNDS, TurnResult
-from agent.prompts import ERROR_LINE, system_prompt
+from agent.prompts import error_line, system_prompt
 from agent.session import CallSession
 from config import CONFIG, PROVIDERS
 from rag.tools import TOOL_SCHEMAS, run_tool
@@ -216,7 +216,7 @@ class OpenAICompatAgent:
             except openai.APIError as e:
                 _add_usage(usage_total, round_usage)
                 result.stop_reason = f"error:{type(e).__name__}"
-                line = (" " if result.text and not result.text.endswith((" ", "\n")) else "") + ERROR_LINE
+                line = (" " if result.text and not result.text.endswith((" ", "\n")) else "") + error_line(session.language)
                 result.text += line
                 yield line
                 session.add_message({"role": "assistant", "content": (text + line).strip()})
@@ -228,14 +228,17 @@ class OpenAICompatAgent:
             for i, c in sorted(calls.items()):
                 tool_calls.append({"id": c["id"] or f"call_{i}", "type": "function",
                                    "function": {"name": c["name"], "arguments": c["arguments"] or "{}"}, **c["extra"]})
+            if tool_calls and finish == "length":
+                # Truncated tool arguments: don't run them, and don't keep them in the history either. An assistant
+                # message with tool_calls but no tool results after it is rejected by the API, which would fail
+                # every later turn of the call.
+                tool_calls = []
             message = {"role": "assistant", "content": text or None}
             if tool_calls:
                 message["tool_calls"] = tool_calls
             session.add_message(message)
             if not tool_calls:
                 break
-            if finish == "length":
-                break  # truncated tool arguments; don't run them
 
             tool_messages, records = [], []
             for tc in tool_calls:
@@ -258,6 +261,14 @@ class OpenAICompatAgent:
                 result.text += " "
                 yield " "
 
+        if not result.text.strip():
+            # Nothing to say (tool rounds used up, or an empty answer): the caller would hear silence.
+            line = error_line(session.language)
+            result.text = line
+            yield line
+            session.add_message({"role": "assistant", "content": line})
+            if not result.stop_reason or not str(result.stop_reason).startswith("error"):
+                result.stop_reason = f"empty:{result.stop_reason}"
         result.usage = usage_total
         result.latency_ms["total"] = round((time.perf_counter() - t0) * 1000)
         result.text = result.text.strip()

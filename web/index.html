@@ -197,35 +197,35 @@
   <section class="route" id="how" aria-labelledby="how-title">
     <div class="section-head">
       <h2 id="how-title" class="section-head__title"><span lang="hi">आवाज़ का रास्ता</span> Where your voice goes</h2>
-      <p class="section-head__lede">Everything except the language model runs on one MacBook. Replies are spoken sentence by sentence, so the first sentence plays while the rest is still being written.</p>
+      <p class="section-head__lede">Everything except the language model runs on one MacBook, and listening for your turn runs in your browser. Replies are spoken sentence by sentence, so the first sentence plays while the rest is still being written. Times are medians from real calls on this site.</p>
     </div>
     <ol class="route__line">
       <li class="stop">
         <h3 class="stop__name">Microphone</h3>
-        <p class="stop__what">Push-to-talk, recorded at 16 kHz and sent in one piece when you let go.</p>
+        <p class="stop__what">Hands-free: Silero voice detection hears when you stop talking and sends what you said. Talk over AirGenie to interrupt it.</p>
         <p class="stop__where">Your browser</p>
       </li>
       <li class="stop">
         <h3 class="stop__name">Speech to text</h3>
         <p class="stop__what">A Whisper model fine-tuned for Hinglish writes Hindi, English or a mix in Roman script.</p>
         <p class="stop__where">Local</p>
-        <p class="stop__time">about 0.9 s</p>
+        <p class="stop__time">about 1.9 s</p>
       </li>
       <li class="stop">
         <h3 class="stop__name">Policy search</h3>
         <p class="stop__what">Keyword and meaning search over five public policy documents, filtered to your route and region.</p>
         <p class="stop__where">Local</p>
-        <p class="stop__time">34 to 128 ms</p>
+        <p class="stop__time">about 0.2 s; up to 3 s on a call's first question</p>
       </li>
       <li class="stop stop--cloud">
         <h3 class="stop__name">Gemini 3.5 Flash-Lite</h3>
-        <p class="stop__what">Writes the reply and calls nine tools for figures: allowances, refund timelines, delay meals, compensation, booking lookup.</p>
+        <p class="stop__what">Writes the reply and calls 12 tools: figures for allowances, refund timelines, delay meals and compensation, booking lookup, and three small changes it can make itself (assistance requests, contact details, refund requests).</p>
         <p class="stop__where">Cloud</p>
-        <p class="stop__time">varies with load</p>
+        <p class="stop__time">2.7 s to first words; varies with load</p>
       </li>
       <li class="stop">
         <h3 class="stop__name">Speech</h3>
-        <p class="stop__what">Kokoro speaks each sentence: a Hindi voice for Devanagari, an English voice otherwise.</p>
+        <p class="stop__what">Kokoro speaks each sentence: a Hindi voice for Devanagari, an English voice otherwise. English words, PNRs and flight numbers are respelled so the Hindi voice says them right.</p>
         <p class="stop__where">Local</p>
         <p class="stop__time">about 0.65 s a sentence</p>
       </li>
@@ -235,14 +235,14 @@
         <p class="stop__where">After you hang up</p>
       </li>
     </ol>
-    <p class="route__note">If the model hasn't started answering after 1.2 seconds, AirGenie says "one moment" in your language, so the line never goes silent.</p>
-    <p class="route__note route__note--person">Ask for a person and AirGenie hands you over like a real support line: a team member gets a briefing of your call on Telegram, joins from their phone with one tap, and you talk to them right here in your browser.</p>
+    <p class="route__note">If the model hasn't started answering after 1.2 seconds, AirGenie says a short line that fits your question, such as “Let me pull up your booking”, in your language, so the line never goes silent.</p>
+    <p class="route__note route__note--person">Ask for a person and AirGenie hands you over like a real support line: your call rings in the right team's tab of the agent console with a briefing of the call so far (and a Telegram ping), an agent answers with one tap, and you talk to them right here in your browser. Nobody free? Book a callback instead of holding. If you sound upset, AirGenie offers a person straight away.</p>
   </section>
 
   <section class="results" id="results" aria-labelledby="results-title">
     <div class="section-head">
       <h2 id="results-title" class="section-head__title"><span lang="hi">जाँचे हुए नतीजे</span> Measured, not claimed</h2>
-      <p class="section-head__lede">From the project's test runs on 16 October 2026. Speech figures use synthetic voices; the answer check covers typed English questions.</p>
+      <p class="section-head__lede">Benchmarks from the project's test runs on 16 October 2026; the answer check was repeated with Gemini 3.5 Flash-Lite on 28 November. Speech benchmarks use synthetic voices on short clips; the answer check covers typed English questions. The last figure comes from real calls on this site.</p>
     </div>
     <dl class="plates">
       <div class="plates__item plates__item--wide">
@@ -263,12 +263,17 @@
       <div class="plates__item">
         <dt><span lang="hi">आवाज़ से टेक्स्ट</span>Speech to text</dt>
         <dd><span class="plates__num">0.9</span> s</dd>
-        <p class="plates__basis">Median per utterance on an M2 MacBook.</p>
+        <p class="plates__basis">Median per test clip on an M2 MacBook. In real calls, with longer questions and a check for speech first: 1.9&nbsp;s.</p>
       </div>
       <div class="plates__item">
         <dt><span lang="hi">टेक्स्ट से आवाज़</span>Speech synthesis</dt>
         <dd><span class="plates__num">0.65</span> s</dd>
         <p class="plates__basis">Median per sentence, about nine times faster than real time.</p>
+      </div>
+      <div class="plates__item plates__item--wide">
+        <dt><span lang="hi">असली कॉल में</span>In real calls</dt>
+        <dd><span class="plates__num">2.7</span> s <span class="plates__sep" aria-hidden="true">/</span> <span class="plates__num">7</span> of 105</dd>
+        <p class="plates__basis">Median time for Gemini to start answering, and turns where it failed or timed out (shown as an apology), across 105 turns of browser calls from 28 November to 12 December.</p>
       </div>
     </dl>
     <p class="results__live" id="live-stats" hidden></p>
@@ -278,7 +283,7 @@
 <footer class="foot">
   <div class="foot__inner">
     <p class="foot__name"><span lang="hi">एयरजीनी</span> AirGenie</p>
-    <p>An independent proof of concept built for the Whispr hackathon. It answers from public documents: the DGCA Civil Aviation Requirement on denied boarding, cancellations and delays (Section 3, Series M, Part IV), and IndiGo's published Conditions of Carriage, passenger-rights notices and baggage policy, as retrieved on 16 October 2026. It is not affiliated with or endorsed by IndiGo. Bookings are fictional and nothing can be changed. Fees can change: confirm before you travel.</p>
+    <p>An independent proof of concept built for the Whispr hackathon. It answers from public documents: the DGCA Civil Aviation Requirement on denied boarding, cancellations and delays (Section 3, Series M, Part IV), and IndiGo's published Conditions of Carriage, passenger-rights notices and baggage policy, as retrieved on 16 October 2026. It is not affiliated with or endorsed by IndiGo. Bookings are fictional; the few changes AirGenie can make (assistance requests, contact details, refund requests) only touch this demo's copy. Fees can change: confirm before you travel.</p>
     <p>Calls are transcribed, and a summary of each call is sent to the demo team on Telegram. Please don't share real personal or booking details.</p>
   </div>
 </footer>
@@ -286,6 +291,6 @@
 <script src="/vendor/vad/ort.wasm.min.js" defer></script>
 <script src="/vendor/vad/bundle.min.js" defer></script>
 <script src="/live-audio.js" defer></script>
-<script src="/app.js?v=3" defer></script>
+<script src="/app.js?v=4" defer></script>
 </body>
 </html>

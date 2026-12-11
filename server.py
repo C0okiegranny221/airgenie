@@ -102,6 +102,15 @@ def _cache_line(key: str, text: str) -> None:
     _cache[f"{key}:slow"] = _speak(text, caller_mode.ELDERLY_SPEED)
 
 
+def warm_search() -> None:
+    """Touch the search models and index again. After a few idle minutes macOS pages the ~2 GB embedding model out
+    of memory, and the next search's vector step took ~2.5 s instead of ~0.1 s (median of real calls, 2026-12-12:
+    searches more than 2 minutes after the previous one). A call's first question almost always comes after such a
+    gap, so every call start runs this in the background while the greeting plays."""
+    for q, lang in (("can I carry a power bank in checked baggage", "english"), ("meri flight late hai, kya milega", "hinglish")):
+        retrieve(q, None, {}, language=lang)
+
+
 def _warm() -> None:
     t0 = time.perf_counter()
     warm_retrieval()
@@ -598,6 +607,7 @@ class Call:
         await _hub.end_call(self.session.call_id)
         if not self.session.turns:
             await self.send("summary", summary=None, notify=None)
+            await self.send("status", state="ended")  # or the page stays on "Writing the call summary"
             return
         await self.send("status", state="summarising")
         summary = await asyncio.to_thread(end_call, self.session, reason)
@@ -689,12 +699,18 @@ async def ws_call(ws: WebSocket):
                 elif not call.ended and t is None:
                     await call.utterance(msg["bytes"])
                 continue
-            data = json.loads(msg.get("text") or "{}")
+            try:
+                data = json.loads(msg.get("text") or "{}")
+            except ValueError:
+                data = None
+            if not isinstance(data, dict):  # one bad frame shouldn't drop the call
+                continue
             kind = data.get("type")
             if kind == "start":
                 call.session.elderly = bool(data.get("elderly"))
                 await call.send("ready", call_id=call.session.call_id, summaries=notify.channel())
                 call.warm_llm()  # in the background, while the greeting plays
+                threading.Thread(target=warm_search, daemon=True).start()  # same: search models paged out when idle
                 await call.send("delta", text=GREETING)
                 await call.send("status", state="speaking")
                 await call.play(call.clips("greeting"))
@@ -777,7 +793,12 @@ async def ws_console(ws: WebSocket):
                     except Exception:
                         pass
                 continue
-            data = json.loads(msg.get("text") or "{}")
+            try:
+                data = json.loads(msg.get("text") or "{}")
+            except ValueError:
+                data = None
+            if not isinstance(data, dict):
+                continue
             kind = data.get("type")
             if kind == "duty" and isinstance(data.get("departments"), list):
                 agent.on_duty = {d for d in data["departments"] if d in departments.DEPARTMENTS}

@@ -60,6 +60,9 @@ the PNR and the last name. Before a change, say back exactly what you will do (t
 or the new number digit by digit, or the email) and get a yes; then call the tool once and tell the caller it's done.
 - request_refund files a full refund on its own only when the airline cancelled the flight; otherwise its result \
 says the Refunds team will review it: tell the caller that, without promising an amount or a date.
+- Never give a phone number, email address or website for IndiGo or anyone else, even if a passage or your own \
+knowledge has one. When the caller asks how to reach customer support, an agent or a person, offer the "Talk to a \
+person" button as described above: that is the only way to reach a person from this demo.
 - Anything else on a booking (changing the date or flight, a name correction, seats, payments, complaints) needs a \
 person: offer the "Talk to a person" button as described above. Never claim to have changed something unless a tool \
 result says done.
@@ -128,3 +131,10 @@ def farewell(language: str) -> str:
     return FAREWELL_HINDI if language == "hinglish" else FAREWELL
 REFUSAL_LINE = "I'm sorry, I can't help with that. I can connect you to a customer service agent from our support team if you like."
 ERROR_LINE = "Sorry, I'm having trouble right now. Please try again, or I can connect you to a customer service agent from our support team."
+ERROR_LINE_HI = "माफ़ कीजिए, अभी मुझे थोड़ी दिक्कत हो रही है। कृपया फिर से पूछिए, या मैं आपको हमारी सपोर्ट टीम से जोड़ सकती हूँ।"
+
+
+def error_line(language: str | None) -> str:
+    """The apology spoken when the model fails, in the call's language ("सपोर्ट टीम" keeps handoff.OFFER_RE matching,
+    so the "Talk to a person" button still appears)."""
+    return ERROR_LINE_HI if language == "hinglish" else ERROR_LINE

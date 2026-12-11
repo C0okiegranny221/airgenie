@@ -275,3 +275,17 @@ def test_calls_are_turned_away_without_a_key_or_before_warm_up(monkeypatch):
     monkeypatch.setattr(server, "_cache", {})
     with client.websocket_connect("/ws") as ws:
         assert "still loading" in ws.receive_json()["message"]
+
+
+def test_hanging_up_before_any_question_ends_the_page_state(app):
+    """2026-12-12: with no turns the server sent the empty summary but never "ended", so the page stayed on
+    "Writing the call summary". A malformed frame must not drop the call either."""
+    client, _, _ = app
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "start"})
+        recv_until(ws, "status", state="idle")
+        ws.send_text("not json")
+        ws.send_text("[1, 2]")
+        ws.send_json({"type": "end"})
+        assert recv_until(ws, "summary")["summary"] is None
+        recv_until(ws, "status", state="ended")

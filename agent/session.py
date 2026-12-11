@@ -25,6 +25,14 @@ _PASSAGES_RE = re.compile(r"<policy_passages>\n.*?\n</policy_passages>", re.S)
 PRUNED = "<policy_passages>(passages from earlier turns removed; they are retrieved again when relevant)</policy_passages>"
 
 
+def _no_contacts(text: str) -> str:
+    """Policy passages without IndiGo's phone numbers and emails: this demo isn't IndiGo, and callers who want a
+    person get the "Talk to a person" button instead (agent/pipeline.redact_contacts catches the rest)."""
+    from agent.pipeline import CONTACT_RE
+
+    return CONTACT_RE.sub("[contact details removed]", text)
+
+
 @dataclass
 class CallSession:
     call_id: str = field(default_factory=lambda: dt.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6])
@@ -109,7 +117,7 @@ class CallSession:
         parts = []
         if new_chunks:
             passages = "\n".join(
-                f'<passage id="{c.chunk_id}" source="{c.title} › {c.section}" page="{c.page}">\n{c.text}\n</passage>'
+                f'<passage id="{c.chunk_id}" source="{c.title} › {c.section}" page="{c.page}">\n{_no_contacts(c.text)}\n</passage>'
                 for c in new_chunks
             )
             parts.append(f"<policy_passages>\n{passages}\n</policy_passages>")
