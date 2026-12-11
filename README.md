@@ -2,8 +2,11 @@
 
 **A voice agent for Indian air travellers that you talk to in Hindi, English or Hinglish.** Ask about baggage,
 refunds, delays, cancellations or denied boarding, and AirGenie answers out loud, from the actual policy
-documents. It can look up a booking by PNR, hand you over to a person when you ask for one, and send the team a
-summary of every call.
+documents. It can look up a booking by PNR, make small changes to it, hand you over to a person when you ask for
+one, and send the team a summary of every call. Calls are hands-free: just talk, and interrupt it whenever you like.
+
+The same voice pipeline also powers **Build your own agent**: describe any business, and AirGenie writes a custom
+voice agent for it that you can call straight away, in English, Hindi or Hinglish.
 
 **Live demo:** https://ungreased-finale-unguarded.ngrok-free.dev (running until 3 December 2026; on ngrok's free
 plan, click **Visit Site** once)
@@ -11,7 +14,8 @@ plan, click **Visit Site** once)
 **Demo video:** https://www.youtube.com/watch?v=ELr3b5UEUgo
 
 > An independent proof of concept built for the Whispr hackathon from public IndiGo and DGCA documents. It is not
-> affiliated with or endorsed by IndiGo. The bookings are fictional and nothing can be changed.
+> affiliated with or endorsed by IndiGo. The bookings are fictional; the few changes AirGenie can make only touch
+> the demo's own copy of them.
 
 ![The AirGenie site: a bilingual name board with the live call console below it](docs/screenshots/desktop-home.png)
 
@@ -36,8 +40,8 @@ answer began, plus which policy tools it checked.
 ## Try it
 
 1. Open the link and press **Start call**, or tap one of the sample questions.
-2. Speak (tap to talk, tap again when done) or type. Try a Hinglish question such as
-   *"Meri flight teen ghante late hai, mujhe kya milega?"*
+2. Just speak: AirGenie answers when you pause, and you can talk over it to interrupt. Or type. Try a Hinglish
+   question such as *"Meri flight teen ghante late hai, mujhe kya milega?"* (Headphones work best.)
 3. Give a demo booking: *"My PNR is P5V1CJ, last name Das. I was denied boarding. What do I get?"*
 
    | PNR | Last name | Situation |
@@ -54,20 +58,35 @@ answer began, plus which policy tools it checked.
    the department's tab in the console. If nobody answers, AirGenie offers a callback instead of more hold.
 6. Turn on **Elderly mode**, or say *"please speak slowly"*; say *"repeat that"* to hear the last answer again.
 7. Hang up to get the call summary.
+8. Scroll to **Build your own agent**: pick an example (a VC pitch screen, a used-car marketplace, an IT helpdesk,
+   a clinic and more) or describe your own business, press **Hear it** to sample the voice, then **Start demo
+   call**.
 
 Every reply shows how long it took: when the voice came back, and when the answer began.
 
 ## What it does
 
-- **Bilingual voice.** A Whisper model fine-tuned for Hinglish writes what you say in Roman script. Replies to
-  Hinglish callers are written in Devanagari and spoken by a Hindi voice; English callers get an English voice.
+- **Hands-free calls.** Silero voice detection runs in the browser: it hears when you stop talking (a 1.3 s pause,
+  longer in elderly mode) and sends what you said. Talk over AirGenie and it stops to listen. If the detector can't
+  load, the page falls back to tap-to-talk.
+- **Bilingual voice.** A Whisper model fine-tuned for Hinglish writes what you say in Roman script. The reply
+  language is fixed at the start of the call. Replies to Hinglish callers are written in Devanagari and spoken by a
+  Hindi voice, with English words, PNRs and flight numbers respelled so the voice says them correctly; English
+  callers get an English voice. AirGenie always speaks in the feminine.
 - **Grounded answers.** Hybrid search (keyword plus meaning) over five public policy documents. Every fee, weight
   or deadline comes from a retrieved passage or from a policy table whose figures are quoted word for word from the
   source. Policy tools compute entitlements (delay meals, cancellation and denied-boarding compensation, refund
   timelines) from the booking's facts, so the model never does the arithmetic.
 - **Fast enough to feel like a call.** Answers are spoken sentence by sentence while the rest is still being
-  written. If the model hasn't started after about 1.2 s, AirGenie says "one moment" in your language. A PNR and
-  last name are looked up before the model is even asked, which saves a tool round trip.
+  written. If the model hasn't started after about 1.2 s, AirGenie says a short line that fits your question ("Let
+  me pull up your booking") in your language. A PNR and last name are looked up before the model is even asked,
+  which saves a tool round trip, and the booking appears as a card on the page.
+- **Names however they're heard.** Speech recognition writes Indian surnames many ways ("Kureshi", "कुरैशी" for
+  Qureshi; "Ayyar" for Iyer). Last names are matched by sound, but only against the passengers on the PNR given.
+- **No contact details.** It never reads out a phone number, email or website, from the documents or from memory;
+  the "Talk to a person" button is the way to reach a person.
+- **Upset callers.** When a caller sounds frustrated or angry, AirGenie acknowledges it first, offers a person,
+  and the call is flagged and sorted to the top of the agent console.
 - **Small changes with no human involved.** AirGenie can add special assistance (wheelchair, visual or hearing
   support, an escort for a senior citizen), change the phone number or email on a booking, and file a full refund
   when the airline cancelled the flight. It reads the change back and gets a yes first. Each change is saved on the
@@ -90,19 +109,49 @@ Every reply shows how long it took: when the voice came back, and when the answe
   follow-ups, sentiment) is written, every figure in it is checked against what was actually said, and it is sent
   to the team on Telegram.
 
+## Build your own agent
+
+![Build your own agent: a description bar, example agents, and an agent card with voice and language choices](docs/screenshots/desktop-build.png)
+
+A second demo on the home page, for businesses that want a voice agent of their own:
+
+- **Describe a business** in a sentence or two. One model call turns it into an agent: an invented business name,
+  a persona, greetings, the questions it works through, sample data (prices, slots, products), what it won't do,
+  and what its after-call report contains. It takes about 4 seconds.
+- **Or start from an example.** Seven hand-written agents, loaded with no model call: a VC firm screening pitches,
+  a financial news line, a used-car marketplace, a product community, an enterprise IT helpdesk, an EdTech
+  counsellor, and a clinic's front desk. Descriptions of a hiring screen for software roles get a hand-written
+  recruiter agent too.
+- **Pick a voice and language.** Female or male; English, plain Hindi or Hinglish (which also sets how it replies
+  to Hindi speakers). **Hear it** plays the greeting in that voice before you call.
+- **Call it** in the same call panel as AirGenie, hands-free. Agents that would call their customers (screening a
+  founder, qualifying a car seller, calling a course lead) open by saying why they're calling.
+- **Get its report** when you hang up: a VC score with reasons, a car lead's temperature, an IT ticket, and so on,
+  then a **Want this for your business?** panel describing the full service.
+
+Every agent runs inside fixed rules that a description can't change: no medical, legal, financial or investment
+advice (and "call 112" for an emergency), no passwords, OTPs, card or ID numbers, no real contact details, no
+impersonating real companies, and no judging people on name, gender, accent or background. Requests for harmful
+or deceptive agents (for example, impersonating a bank to collect OTPs) are refused. Generation is rate-limited per
+visitor, and custom calls never reach the agent console, Telegram or tickets.
+
 ## How it works
 
 ```
-browser mic ──► push-to-talk, 16 kHz ──► speech check (Silero VAD) ──► Hinglish Whisper (local)
+browser mic ──► Silero VAD in the page (hands-free turns, barge-in), 16 kHz ──► Hinglish Whisper (local)
    ──► language + caller details (PNR, route, fare, delay) ──► booking prefetch
    ──► hybrid retrieval: LanceDB BM25 + bge-m3 vectors, RRF, English rerank (local, CPU)
    ──► Gemini 3.5 Flash-Lite, streamed, with policy and booking tools (cloud; Flash as fallback)
-   ──► sentence splitter ──► Kokoro TTS, Hindi or English voice (local) ──► browser speaker
+   ──► tag and contact-detail filters ──► sentence splitter ──► Kokoro TTS, Hindi or English voice (local)
+   ──► browser speaker
 
 self-service tools (assistance, contact, refund) ──► record changes ──► live on the agent console
 "Talk to a person": route to a department ──► rings in its console tab (+ optional Telegram ping)
    ──► agent answers ──► server relays 16 kHz PCM both ways; no answer ──► callback ticket
 hang up: structured summary ──► figure check ──► Telegram
+
+Build your own agent: description ──► agent profile (one model call; examples are hand-written)
+   ──► same call pipeline, no search or tools, fixed rules template ──► after-call report on the page
 ```
 
 Everything except the language model runs locally on one MacBook (Apple Silicon); the web server, speech models
@@ -110,19 +159,23 @@ and search share it, with one lock so concurrent calls take turns on the GPU.
 
 ## Measured
 
-From the project's test runs (16 Oct and 28 Nov 2026). Speech figures use synthetic voices.
+Benchmarks from the project's test runs (16 Oct and 28 Nov 2026; speech benchmarks use synthetic voices), and
+timings from 105 turns of real browser calls on the demo site (28 Nov to 12 Dec 2026).
 
 | | Result |
 |---|---|
 | Words misheard (word error rate) | 2.2% English, 3.4% Hinglish |
 | Answers judged correct | 30 of 32 (2 partly right, none wrong) |
 | Right passage in the top 4 | 18 of 20 English, 10 of 12 Hinglish |
-| Speech to text | about 0.9-1.9 s per utterance |
-| Speech synthesis | about 0.65 s per sentence |
+| Speech to text | 0.9 s per test clip; 1.9 s median in real calls |
+| Speech synthesis | about 0.65 s per sentence (about ten times faster than real time) |
+| Gemini, first words (real calls) | 2.7 s median; 7 of 105 turns failed or timed out |
 | Booking question, end of speech to answer audio | 3.2 s (was 10.1 s before the booking prefetch) |
 
 The language model is the slowest and most variable step: on the free tier its first words take anywhere from
-about 1.5 s to over 10 s depending on load.
+about 1.5 s to over 10 s depending on load. Policy search took about 2.5 s on a call's first question when the
+server had been idle for a few minutes (the embedding model was paged out of memory); each call now warms it
+while the greeting plays, so it stays around 0.2 s.
 
 ## Run it with Docker
 
@@ -215,9 +268,9 @@ To make the web demo public, put a tunnel in front of port 8080 (e.g. `ngrok htt
 | Path | What it does |
 |---|---|
 | `server.py` | Web server: one WebSocket per call, streaming speech in and out, the console socket and audio relay |
-| `web/` | The site (`index.html`, `app.js`), live audio (`live-audio.js`) and the agent console (`console.html`, `console.js`) |
+| `web/` | The site (`index.html`, `app.js`), "Build your own agent" (`builder.js`), live audio (`live-audio.js`), the agent console (`console.html`, `console.js`), and the in-browser voice detector (`vendor/vad/`) |
 | `ops/` | Departments and routing, the self-service record changes, tickets, and the console's live state |
-| `agent/` | Call memory, prompts, the LLM loops with tools, booking prefetch, caller details, call summary |
+| `agent/` | Call memory, prompts, the LLM loops with tools, booking prefetch, caller details, fillers, sentiment, call summary, and custom demo agents (`custom.py`) |
 | `rag/` | Hybrid retrieval and the policy and booking tools |
 | `voice/` | Whisper STT, Kokoro TTS, Silero VAD, sentence splitter |
 | `handoff.py` | "Talk to a person": detection, fixed hold/callback lines, briefings, the console key |
@@ -237,4 +290,8 @@ To make the web demo public, put a tunnel in front of port 8080 (e.g. `ngrok htt
 - Routing uses keyword and tool rules, not a model; an agent can move a misrouted caller from the console.
 - Self-service changes apply to the fictional demo bookings only (saved in `calls/records.json`).
 - Code-mixed speech quality has been checked by ear on a limited set of samples.
+- Custom demo agents answer from invented sample data, not from real documents or systems, and speak English
+  and Hindi only (no regional languages yet).
+- Hands-free listening ends a turn after a 1.3 s pause, so very long pauses mid-sentence can still be taken as
+  the end; laptop speakers without headphones can occasionally interrupt AirGenie's own voice.
 - Don't send real customer data through a free LLM tier.
