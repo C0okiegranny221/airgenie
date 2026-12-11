@@ -1,10 +1,18 @@
 """Save every pytest run to report/05_unit_tests/ (pass/fail per test, durations, failure text)."""
 import sys
+
+import pytest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 _results = []
+
+
+@pytest.fixture(autouse=True)
+def _no_llm_warm_up(monkeypatch):
+    """Tests are offline: calls opened through server.app must not send the real call-start warm-up request."""
+    monkeypatch.setattr("server.Call.warm_llm", lambda self: None, raising=False)
 
 
 def pytest_runtest_logreport(report):

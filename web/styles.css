@@ -185,6 +185,7 @@ svg { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 2
 .plate[data-mode="talk"] { background: var(--ink); color: var(--yellow); }
 .plate[data-mode="talk"]:hover { background: #262626; }
 .plate[data-mode="recording"] { background: var(--live); color: var(--paper); border-color: var(--live-deep); }
+.plate[data-mode="muted"] { background: var(--paper); color: var(--ink); }
 .plate[data-mode="busy"] { background: var(--paper); color: var(--ink-soft); cursor: progress; box-shadow: none; }
 .plate:disabled { cursor: not-allowed; }
 .plate--small { width: auto; padding: var(--space-3) var(--space-5); }
@@ -270,6 +271,8 @@ svg { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 2
 .turn--error .turn__who { color: var(--live-deep); }
 .turn--info { background: var(--paper); border: 3px solid var(--go); }
 .turn--info .turn__who { color: var(--go-deep); }
+.turn--booking { background: var(--paper); border: 3px solid var(--ink); }
+.turn--booking .turn__text { font-variant-numeric: tabular-nums; }
 
 /* timings pinned to each reply */
 .pins { grid-column: 2; display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }

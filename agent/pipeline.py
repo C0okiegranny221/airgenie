@@ -17,7 +17,7 @@ def run_turn(session: CallSession, agent, text: str):
     session.note_details(text)
     extra, prefetched = _prefetch_booking(session, text)
     t1 = time.perf_counter()
-    r = retrieve(text, previous, session.caller_details, language=session.language)
+    r = retrieve(text, previous, session.caller_details, language=session.turn_language)
     session.add_user_turn(text, r.chunks, build_query(text, previous, session.caller_details), extra, prefetched)
     session.pending_latency = {"retrieval": round((time.perf_counter() - t0) * 1000),
                                "retrieval_detail": {"prep": round((t1 - t0) * 1000), **r.timings_ms}}

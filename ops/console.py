@@ -123,6 +123,7 @@ class Hub:
     async def update_call(self, session, department: str, why: str, last_caller: str = "") -> None:
         info = {"call_id": session.call_id, "department": department, "why": why, "language": session.language,
                 "elderly": session.elderly, "turns": len(session.turns), "pnr": session.caller_details.get("pnr"),
+                "upset": bool(getattr(session, "mood_score", 0)), "escalated": getattr(session, "escalated", False),
                 "started_at": session.started_at, "last_caller": last_caller[:160]}
         self.calls[session.call_id] = info
         await self.broadcast({"type": "call", **info})

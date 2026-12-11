@@ -68,6 +68,8 @@ def make_client(provider: str, read_timeout_s: float = READ_TIMEOUT_S) -> openai
 # A model that answered 429 (quota / rate limit) is skipped for a while instead of being tried on every turn.
 RATE_LIMIT_COOLDOWN_S = 600
 LAST_RESORT_TIMEOUT_S = 25.0  # when no fallback is left, a slow answer beats an error
+WARM_TIMEOUT_S = 10.0  # call-start warm-up (OpenAICompatAgent.warm): runs in the background, never blocks a turn
+WARM_MAX_TOKENS = 64   # includes thinking tokens; the reply itself is thrown away
 _cooling: dict[str, float] = {}
 
 
@@ -137,6 +139,32 @@ class OpenAICompatAgent:
                 self.model = model
             return _prepend(first, stream) if first is not None else iter(())
         raise last_error
+
+    def warm(self) -> dict:
+        """One tiny request at call start, while the greeting plays: opens this call's HTTPS connection to the
+        provider and sends the same prefix as a real turn (system prompt + tools), so Gemini's implicit prompt cache
+        holds it for the caller's first question. Never raises; a 429 here marks the model as cooling, so the first
+        real turn goes straight to the fallback instead of waiting on it."""
+        model = available(self.models)[0]
+        t0 = time.perf_counter()
+        try:
+            client = self.client
+            if hasattr(client, "with_options"):
+                client = client.with_options(timeout=httpx.Timeout(WARM_TIMEOUT_S, connect=CONNECT_TIMEOUT_S))
+            client.chat.completions.create(
+                model=model,
+                messages=[{"role": "system", "content": system_prompt()}, {"role": "user", "content": "Hello."}],
+                tools=OPENAI_TOOLS,
+                tool_choice="auto",
+                reasoning_effort=self.effort,
+                max_completion_tokens=WARM_MAX_TOKENS,
+            )
+            error = None
+        except Exception as e:  # a failed warm-up costs nothing: the real turn has its own fallbacks
+            if isinstance(e, openai.RateLimitError):
+                note_rate_limited(model)
+            error = f"{type(e).__name__} {getattr(e, 'status_code', '')}".strip()
+        return {"model": model, "ms": round((time.perf_counter() - t0) * 1000), "error": error}
 
     def _create(self, session: CallSession, model: str, read_timeout_s: float | None = None):
         client = self.client

@@ -35,8 +35,18 @@ class CallSession:
     caller_details: dict = field(default_factory=dict)
     sent_chunk_ids: set = field(default_factory=set)
     pending_latency: dict = field(default_factory=dict)
-    language: str = "english"  # language of the latest caller turn: english | hinglish
+    # Reply language for the whole call (english | hinglish): decided by the caller's first real turn, then fixed,
+    # so the agent doesn't flip between Hindi and English mid-call. turn_language is what this turn's words look
+    # like (retrieval uses it: the reranker is English-only).
+    language: str = "english"
+    language_locked: bool = False
+    turn_language: str = "english"
     elderly: bool = False  # elderly mode: slower, simpler replies (agent/caller_mode.py)
+    # Mood (agent/sentiment.py): this turn's score, how many turns sounded upset, and whether the call escalated
+    # (sticky: offered a person, flagged on the console).
+    mood_score: int = 0
+    upset_turns: int = 0
+    escalated: bool = False
     looked_up_pnrs: set = field(default_factory=set)
     _passage_msgs: list = field(default_factory=list)  # (index in api_messages, chunk ids it carries)
     _pending: dict | None = None
@@ -60,9 +70,30 @@ class CallSession:
         from agent import caller_mode, language
 
         self.caller_details = details_mod.update(self.caller_details, text)
-        self.language = language.detect(text)
+        self.decide_language(text)
+        self.note_mood(text)
         if caller_mode.asks_for_elderly_mode(text):
             self.elderly = True  # stays on for the rest of the call (the page's switch can turn it off)
+
+    def note_mood(self, text: str) -> None:
+        from agent import sentiment
+
+        self.mood_score = sentiment.score(text)
+        if self.mood_score:
+            self.upset_turns += 1
+        if self.mood_score >= 2 or self.upset_turns >= 2:
+            self.escalated = True
+
+    def decide_language(self, text: str) -> str:
+        """The call's reply language. The first turn that says enough fixes it for the rest of the call: anything
+        Hindi, or three or more words. A bare "hello" or "hi" doesn't decide, so the next turn still can."""
+        from agent import language
+
+        self.turn_language = language.detect(text)
+        if not self.language_locked:
+            self.language = self.turn_language
+            self.language_locked = self.turn_language == "hinglish" or len(text.split()) >= 3
+        return self.language
 
     def _prune_passages(self) -> None:
         keep = self._passage_msgs[-KEEP_PASSAGE_TURNS:] if KEEP_PASSAGE_TURNS else []
@@ -89,6 +120,8 @@ class CallSession:
         parts.append(f"<caller_language>{self.language}</caller_language>")
         if self.elderly:
             parts.append("<caller_mode>elderly</caller_mode>")
+        if self.mood_score:
+            parts.append("<caller_mood>upset</caller_mood>")
         parts.append(f"<caller_said>{text}</caller_said>")
         self.api_messages.append({"role": "user", "content": "\n".join(parts)})
         self.sent_chunk_ids.update(c.chunk_id for c in new_chunks)
@@ -105,6 +138,8 @@ class CallSession:
             "caller_details": dict(self.caller_details),
             "language": self.language,
             "elderly": self.elderly,
+            "mood_score": self.mood_score,
+            "escalated": self.escalated,
             "tool_calls": list(prefetched_calls or []),
         }
 

@@ -179,3 +179,20 @@ def test_all_models_cooling_still_tries_them():
     import agent.llm_openai as mod
 
     assert mod.available(["a"]) == ["a"]
+
+
+def test_warm_up_sends_the_real_turn_prefix_and_never_raises(monkeypatch):
+    import agent.llm_openai as mod
+    from agent.prompts import system_prompt
+
+    monkeypatch.setattr(mod, "_cooling", {})
+    client = FakeClient([[]])
+    r = OpenAICompatAgent(provider="gemini", client=client, model="m").warm()
+    req = client.requests[0]
+    assert r["model"] == "m" and r["error"] is None
+    assert req["messages"][0] == {"role": "system", "content": system_prompt()} and req["tools"] == OPENAI_TOOLS
+    assert not req.get("stream")
+
+    monkeypatch.setattr(mod, "model_chain", lambda provider, model: ["primary", "backup"])
+    r = OpenAICompatAgent(provider="gemini", client=RateLimitedPrimary([]), model="primary").warm()
+    assert r["error"].startswith("RateLimitError") and "primary" in mod._cooling  # first turn will skip it

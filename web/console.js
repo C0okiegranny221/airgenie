@@ -132,6 +132,7 @@
     const meta = el("p", null, "brief__meta");
     meta.append(el("span", langName(b.language)));
     if (b.elderly) meta.append(tag("Elderly mode: speak slowly", "warn"));
+    if (b.escalated) meta.append(tag("Upset caller: acknowledge it first", "live"));
     box.appendChild(meta);
     const facts = Object.entries(b.details || {});
     if (facts.length) {
@@ -205,7 +206,8 @@
   }
 
   function renderCalls() {
-    const items = [...S.calls.values()].filter((c) => c.department === tab && !S.transfers.has(c.call_id));
+    const items = [...S.calls.values()].filter((c) => c.department === tab && !S.transfers.has(c.call_id))
+      .sort((a, b) => Number(!!b.escalated) - Number(!!a.escalated));   // upset callers first
     if (!items.length) { els.calls.replaceChildren(el("li", "No calls on this topic right now.", "empty")); return; }
     els.calls.replaceChildren(...items.map((c) => {
       const li = el("li", null, "call");
@@ -213,6 +215,8 @@
       top.append(el("span", `${langName(c.language)} · ${c.turns} ${c.turns === 1 ? "question" : "questions"}`));
       if (c.pnr) top.append(tag(`PNR ${c.pnr}`, "plain"));
       if (c.elderly) top.append(tag("Elderly mode", "warn"));
+      if (c.escalated) top.append(tag("Upset caller: offered a person", "live"));
+      else if (c.upset) top.append(tag("Sounds frustrated", "warn"));
       li.append(top, el("p", c.last_caller ? `“${c.last_caller}”` : "Just started", "call__said"), el("p", `Routed: ${c.why}`, "call__why"));
       return li;
     }));

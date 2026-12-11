@@ -107,7 +107,8 @@ def briefing(session, link: str, summary: dict | None = None, summary_pending: b
 
     lines = [f"📞 <b>{h(departments.label(department)) + ': a' if department else 'A'} caller wants to talk to a person</b>",
              f"Call {h(session.call_id)} · speaks {h(session.language)}"
-             + (" · 👴 <b>elderly mode: speak slowly</b>" if getattr(session, "elderly", False) else "")]
+             + (" · 👴 <b>elderly mode: speak slowly</b>" if getattr(session, "elderly", False) else "")
+             + (" · 😟 <b>caller is upset: start by acknowledging it</b>" if getattr(session, "escalated", False) else "")]
     if link:
         lines += ["", f'👉 <a href="{h(link)}">Answer in the console</a> (opens the {h(departments.label(department))} tab; tap Answer)']
     if facts := _facts(session):
@@ -146,6 +147,7 @@ def summary_data(summary: dict | None) -> dict | None:
 def briefing_data(session, summary: dict | None = None) -> dict:
     """The same facts for the console."""
     return {"call_id": session.call_id, "language": session.language, "elderly": getattr(session, "elderly", False),
+            "escalated": getattr(session, "escalated", False),
             "details": _facts(session),
             "turns": [{"caller": t["user_text"][:300], "airgenie": t["assistant_text"][:300]} for t in session.turns[-4:]],
             "summary": summary_data(summary)}

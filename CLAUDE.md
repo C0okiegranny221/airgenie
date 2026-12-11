@@ -57,19 +57,31 @@ user turn.
 by `ingest/build_tables.py`, which checks each row's verbatim source quote against the parsed text. Disruption tools
 compute entitlements so the model never does arithmetic. Demo bookings are in `data/mock/bookings.json`.
 
-**Bilingual output.** Hinglish callers get replies written in Devanagari (prompt rule). `voice/tts.py` routes each
+**Bilingual output.** The reply language is decided once per call (`CallSession.decide_language`: the first turn
+that is Hindi or has 3+ words) and then fixed; `turn_language` still tracks each turn for retrieval's English-only
+reranker. Hinglish callers get replies written in Devanagari (prompt rule). `voice/tts.py` routes each
 sentence by script to Kokoro's Hindi or English voice, and `voice/sentence_splitter.py` releases speakable pieces
 early (including at the Hindi danda `।`).
 
 **Web server** (`server.py`), one WebSocket per call at `/ws`:
 - JSON frames carry control and text. Binary frames from the browser are one whole 16 kHz int16 utterance, except
   during a live handover, when they are relayed PCM. The protocol is in the module docstring.
+- The caller page is hands-free: Silero VAD runs in the browser (`hands` in `web/app.js`; library, model and ONNX
+  runtime vendored in `web/vendor/vad/`, see its README) and sends each utterance when the caller pauses. While
+  AirGenie's audio plays, stricter thresholds apply and confident speech stops playback (barge-in). If the VAD can't
+  load, the page falls back to push-to-talk. The talk button is a mic on/off switch in hands-free mode.
 - Each turn runs `llm_worker` and `tts_worker` threads joined by queues. If no text arrives about 1.2 s after the
-  end of speech, a cached "one moment" filler plays.
+  end of speech, a cached "one moment" filler plays: `agent/fillers.py` picks a
+  topic set (booking, refunds, baggage, changes, assistance, general) by keyword and cycles its lines per call.
 - `gpu.LOCK` serialises the GPU models (STT, TTS). The search models run on the CPU behind their own lock in
   `rag/embed.py`, so concurrent calls only queue for GPU work while LLM calls run in parallel.
 - Fixed lines (greeting, fillers, farewells, handover lines) are synthesised once at startup into `_cache`, at
   normal speed and at elderly-mode speed (`<key>:slow`); `Call.clips` picks one.
+- Sentiment escalation (`agent/sentiment.py`, keyword rules): an upset turn adds `<caller_mood>upset</caller_mood>`
+  (acknowledge first, per the prompt); one angry or two upset turns set the sticky `session.escalated`, and
+  `Call.maybe_escalate` offers "Talk to a person" (`handoff_offer` with `reason: "upset"`); the console sorts and tags
+  the call. PNR capture: the greeting asks for PNR + last name, and `Call.show_bookings` sends a `booking` card to the
+  page the first time each booking is found.
 - Elderly mode (`agent/caller_mode.py`): a page switch or "speak slowly"-type phrases set `session.elderly`; the
   user turn then carries `<caller_mode>elderly</caller_mode>` (the system prompt explains it once, so it stays
   cached) and TTS runs at `ELDERLY_SPEED`. A short "repeat that" replays the last reply's clips with no LLM call.

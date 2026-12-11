@@ -1,4 +1,5 @@
-/* AirGenie browser call client: push-to-talk capture, WebSocket protocol (see server.py), queued playback. */
+/* AirGenie browser call client: hands-free turns cut by Silero VAD in the page (push-to-talk if it can't load),
+   WebSocket protocol (see server.py), queued playback. */
 (() => {
   "use strict";
 
@@ -25,6 +26,12 @@
     transcribing: ["सुन लिया", "Turning your speech into text.", "dots"],
     thinking: ["जवाब ढूँढ रहे हैं", "Looking it up in the policies.", "dots"],
     speaking: ["एयरजीनी बोल रही है", "AirGenie is speaking. Tap to interrupt.", "speaker"],
+    preparing: ["माइक तैयार हो रहा है", "Getting hands-free listening ready. A few seconds.", "dots"],
+    listening: ["आपकी बारी, बोलिए", "Your turn. Just speak, or type.", "mic"],
+    hearing: ["सुन रहे हैं", "Listening. Pause when you're done.", "mic"],
+    muted: ["माइक बंद है", "Your mic is off. Tap to turn it on, or type.", "mic"],
+    speaking_hands: ["एयरजीनी बोल रही है", "AirGenie is speaking. Start talking to interrupt.", "speaker"],
+    speaking_muted: ["एयरजीनी बोल रही है", "AirGenie is speaking. Your mic is off.", "speaker"],
     summarising: ["सारांश बन रहा है", "Writing the call summary.", "dots"],
     ended: ["कॉल खत्म", "Call ended. Your summary is below.", "phone"],
     dropped: ["लाइन कट गई", "The line dropped. Start a new call.", "hang"],
@@ -35,6 +42,7 @@
     handoff_live: ["एजेंट लाइन पर", "You're talking to a person from the support team.", "person"],
   };
   const SIGN_CLASS = { idle: "idle", recording: "recording", transcribing: "working", thinking: "working",
+    preparing: "working", listening: "idle", hearing: "recording", muted: "idle", speaking_hands: "speaking", speaking_muted: "speaking",
     connecting: "working", summarising: "working", speaking: "speaking",
     handoff_requesting: "person", handoff_ringing: "person", handoff_live: "person" };
 
@@ -48,12 +56,16 @@
   function icon(name) { return `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`; }
 
   function render() {
+    hands.sync();
     const playing = player.active();
     const inHandoff = ["requesting", "ringing", "live"].includes(handoffState);
     let state = inHandoff ? `handoff_${handoffState}` : (localState || serverState);
     if (!localState && playing && ["idle", "thinking"].includes(serverState)) state = "speaking";
-    const [hi, en, glyph] = SIGNS[state] || SIGNS.idle;
-    els.signal.dataset.state = SIGN_CLASS[state] || "offline";
+    if (hands.on && state === "idle") state = hands.muted ? "muted" : "listening";
+    if (hands.loading && state === "idle") state = "preparing";   // not push-to-talk while the VAD downloads
+    const sign = hands.on && state === "speaking" ? (hands.muted ? "speaking_muted" : "speaking_hands") : state;
+    const [hi, en, glyph] = SIGNS[sign] || SIGNS.idle;
+    els.signal.dataset.state = SIGN_CLASS[sign] || "offline";
     els.signalHi.textContent = hi; els.signalEn.textContent = en;
     els.signal.querySelector("use").setAttribute("href", `#i-${glyph}`);
 
@@ -64,6 +76,13 @@
       mode = "busy";
       label = handoffState === "live" ? ["एजेंट से बात", "Talking to the support team", "person"]
         : ["रुकिए", "Waiting for the support team", "dots"];
+    } else if (state === "preparing") {
+      mode = "busy"; label = ["रुकिए", "Getting the mic ready", "dots"];
+    } else if (hands.on && ["listening", "hearing", "muted", "speaking", "transcribing", "thinking"].includes(state)) {
+      // hands-free: the button is a mic switch; turns end by themselves when the caller pauses
+      mode = hands.muted ? "muted" : state === "hearing" ? "recording" : "talk";
+      label = hands.muted ? ["माइक चालू करें", "Mic off. Tap to turn on", "mic"]
+        : ["माइक बंद करें", state === "hearing" ? "Listening. Tap to mute" : "Mic on. Tap to mute", "mic"];
     } else if (state === "recording") {
       mode = "recording"; label = ["भेजिए", "Tap to send", "send"];
     } else if (state === "speaking" || state === "idle") {
@@ -86,7 +105,7 @@
     els.handoffEn.textContent = handoffState === "ringing" ? "Stop waiting" : onLine ? "End the call with the team" : "Talk to a person";
     els.callbackInstead.hidden = handoffState !== "ringing";
     els.callback.hidden = !callbackOpen || !ws || ["ended", "summarising", "dropped"].includes(state);
-    els.repeat.hidden = !ws || !ready || !hasReply || inHandoff || !["idle", "speaking"].includes(state);
+    els.repeat.hidden = !ws || !ready || !hasReply || inHandoff || !["idle", "speaking", "listening", "muted"].includes(state);
     els.elderly.setAttribute("aria-pressed", String(elderly));
     document.body.classList.toggle("is-elderly", elderly);
   }
@@ -107,6 +126,7 @@
     const who = kind === "caller" ? ['<span lang="hi">आप</span>', "You"]
       : kind === "error" ? ['<span lang="hi">सूचना</span>', "Notice"]
       : kind === "info" ? ['<span lang="hi">सूचना</span>', "Support"]
+      : kind === "booking" ? ['<span lang="hi">बुकिंग मिली</span>', "Booking found"]
       : ['<span lang="hi">एयरजीनी</span>', "AirGenie"];
     li.innerHTML = `<p class="turn__who">${who[0]}<span>${who[1]}</span></p><div class="turn__body"><p class="turn__text"></p></div>`;
     li.querySelector(".turn__text").textContent = text || "";
@@ -133,6 +153,26 @@
   }
 
   function notice(text) { addTurn("error", text); }
+
+  // PNR capture: the booking AirGenie found, as a card in the conversation.
+  const STATUS = { delayed: "Delayed", cancelled: "Cancelled", on_time: "On time", scheduled: "On time",
+                   denied_boarding: "Denied boarding", completed: "Flown", departed: "Departed" };
+  function showBooking(b) {
+    const when = (iso) => {
+      try { return new Date(iso).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }); }
+      catch (_) { return iso || ""; }
+    };
+    const status = (f) => {
+      const s = STATUS[f.status] || String(f.status || "").replace(/_/g, " ");
+      if (f.status !== "delayed" || !f.delay_minutes) return s;
+      const h = Math.floor(f.delay_minutes / 60), mins = f.delay_minutes % 60;
+      return `${s} ${h ? `${h} h ` : ""}${mins ? `${mins} min` : ""}`.trim();
+    };
+    const lines = [`PNR ${b.pnr} · ${(b.passengers || []).join(", ")}`]
+      .concat((b.flights || []).map((f) => `${f.flight_no} ${f.from_city} → ${f.to_city} · ${when(f.scheduled_departure)} · ${status(f)}`));
+    const row = addTurn("booking", lines.join("\n"));
+    row.querySelector(".turn__text").style.whiteSpace = "pre-line";
+  }
   function info(text) { addTurn("info", text); }
 
   const secs = (ms) => (ms == null ? null : (ms / 1000).toFixed(1));
@@ -189,15 +229,17 @@
       enqueue(buffer, onStart) {
         const myGen = gen, c = this.context();
         live++;
+        // stop() zeroes `live` and bumps `gen`; clips from before a stop must not count down again, or `live` goes
+        // negative and later replies look silent (which would also loosen the barge-in threshold).
         chain = chain.then(() => c.decodeAudioData(buffer)).then((audio) => {
-          if (myGen !== gen) { live--; return; }
+          if (myGen !== gen) return;
           const src = c.createBufferSource();
           src.buffer = audio; src.connect(c.destination);
           const at = Math.max(c.currentTime + 0.03, nextTime);
           src.start(at); nextTime = at + audio.duration; sources.add(src);
           if (onStart) setTimeout(onStart, Math.max(0, (at - c.currentTime) * 1000));
-          src.onended = () => { sources.delete(src); live--; render(); };
-        }).catch(() => { live--; render(); });
+          src.onended = () => { sources.delete(src); if (myGen === gen) live--; render(); };
+        }).catch(() => { if (myGen === gen) live--; render(); });
         render();
       },
       stop() { gen++; sources.forEach((s) => { try { s.stop(); } catch (_) {} }); sources.clear(); live = 0; nextTime = 0; render(); },
@@ -246,10 +288,88 @@
     };
   })();
 
+  function toInt16(f32) {
+    const out = new Int16Array(f32.length);
+    for (let i = 0; i < f32.length; i++) { const v = Math.max(-1, Math.min(1, f32[i])); out[i] = v < 0 ? v * 32768 : v * 32767; }
+    return out;
+  }
+
+  /* ---------------- hands-free: Silero VAD in the page cuts each turn ---------------- */
+  // The mic stays open for the whole call; a turn is sent when the caller pauses. While AirGenie's own voice is
+  // playing, speech must be confident and last half a second before it counts (barge-in), so the voice leaking
+  // from laptop speakers past echo cancellation doesn't interrupt itself. Elderly mode waits longer in pauses.
+  const VAD_BASE = "/vendor/vad/";
+  const LISTEN = { positiveSpeechThreshold: 0.5, negativeSpeechThreshold: 0.35, minSpeechMs: 300 };
+  const OVER_PLAYBACK = { positiveSpeechThreshold: 0.85, negativeSpeechThreshold: 0.65, minSpeechMs: 500 };
+  const PAUSE_MS = 800, ELDERLY_PAUSE_MS = 1300;
+  const hands = (() => {
+    let vad = null, loading = null, failed = false, active = false, muted = false, applied = "";
+    let chain = Promise.resolve();   // start/pause are async; run them in order
+    const settings = () => ({ ...(player.active() ? OVER_PLAYBACK : LISTEN), redemptionMs: elderly ? ELDERLY_PAUSE_MS : PAUSE_MS });
+    const callOpen = () => !!ws && ready && !["ended", "summarising", "dropped", "busy", "unavailable", "offline"].includes(serverState);
+    const wanted = () => !!vad && !muted && callOpen() && !["requesting", "ringing", "live"].includes(handoffState);
+
+    function onSpeechRealStart() {
+      if (player.active()) { player.stop(); dropAudio = true; }   // barge-in: the caller talks over AirGenie
+      localState = "hearing"; render();
+    }
+    function onSpeechEnd(audio) {
+      if (localState === "hearing") localState = null;
+      if (!wanted()) { render(); return; }
+      beginTurn();
+      serverState = "transcribing";
+      send(toInt16(audio).buffer);
+      render();
+    }
+    function onVADMisfire() { if (localState === "hearing") { localState = null; render(); } }
+
+    return {
+      get on() { return !!vad; },
+      get muted() { return muted; },
+      get loading() { return !!loading; },
+      /** Load the model (on the Start call tap, so the browser allows the mic). False: push-to-talk instead. */
+      load() {
+        if (vad || failed) return Promise.resolve(!!vad);
+        if (loading) return loading;
+        if (!window.vad || !window.ort) { failed = true; return Promise.resolve(false); }
+        window.ort.env.wasm.numThreads = 1;   // no cross-origin isolation here, so no wasm threads
+        loading = window.vad.MicVAD.new({
+          model: "v5", baseAssetPath: VAD_BASE, onnxWASMBasePath: VAD_BASE, startOnLoad: false,
+          audioContext: player.context(), submitUserSpeechOnPause: false, preSpeechPadMs: 300, ...settings(),
+          onSpeechRealStart, onSpeechEnd, onVADMisfire,
+        }).then((v) => { vad = v; applied = ""; loading = null; render(); return true; }).catch((err) => {
+          failed = true; loading = null;
+          console.warn("Silero VAD failed to load; using push-to-talk", err);
+          notice(err && err.name === "NotAllowedError"
+            ? "The microphone is blocked. Allow microphone access for this site (the icon in the address bar), or type your question below."
+            : "Hands-free listening couldn't start in this browser, so it's tap to talk: tap, ask, then tap again.");
+          render();
+          return false;
+        });
+        return loading;
+      },
+      /** Match the VAD to the call: listening or paused, and normal or barge-in thresholds. Called from render(). */
+      sync() {
+        if (!vad) return;
+        const on = wanted();
+        if (on !== active) {
+          active = on;
+          if (!on && localState === "hearing") localState = null;
+          chain = chain.then(() => (on ? vad.start() : vad.pause())).catch((err) => console.warn("VAD", err));
+        }
+        const key = `${player.active()}|${elderly}`;
+        if (key !== applied) { applied = key; vad.setOptions(settings()); }
+      },
+      toggleMute() { muted = !muted; render(); },
+      reset() { muted = false; },
+    };
+  })();
+
   /* ---------------- socket ---------------- */
   function connect() {
     resetCall();
     localState = "connecting"; render();
+    hands.load();
     if (ws) { ws.onclose = null; ws.onmessage = null; ws.close(); }
     const url = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`;
     const sock = new WebSocket(url);
@@ -317,6 +437,7 @@
         }
         break;
       case "nospeech":
+        if (hands.on) break;                  // a cough or room noise in hands-free mode: just keep listening
         notice("I didn't hear any speech. Tap, say your question, then tap again. If it keeps happening, check that this site can use your microphone.");
         break;
       case "error":
@@ -331,8 +452,12 @@
       case "summary":
         showSummary(m.summary, m.notify);
         break;
+      case "booking":
+        showBooking(m);
+        break;
       case "handoff_offer":
         handoffState = "offered";
+        if (m.reason === "upset") { info("Sorry this has been hard. A person from the support team can take over: tap “Talk to a person” and we'll ring the right team."); break; }
         info("You can talk to a person now: tap “Talk to a person” and we'll ring the right team. AirGenie stays here when you're done.");
         break;
       case "handoff_ringing":
@@ -405,6 +530,7 @@
     const mode = els.talk.dataset.mode;
     if (mode === "start") { connect(); return; }
     if (mode === "busy") return;
+    if (hands.on) { hands.toggleMute(); return; }
     if (mode === "recording") { finishRecording(); return; }
     player.stop(); dropAudio = true;           // interrupt whatever is playing
     try {
@@ -510,7 +636,7 @@
   }
 
   function resetCall() {
-    stopLive(); handoffState = null; hasReply = false; callbackOpen = false;
+    stopLive(); handoffState = null; hasReply = false; callbackOpen = false; hands.reset();
     player.stop();
     els.turns.querySelectorAll(".turn").forEach((t) => t.remove());
     els.empty.hidden = false; els.summary.hidden = true;
@@ -539,11 +665,11 @@
     sendText(b.dataset.q);
   }));
 
-  // Hold the space bar to talk (when not typing).
+  // Hold the space bar to talk (when not typing). Push-to-talk only: hands-free needs no key.
   let spaceHeld = false;
   const typing = (t) => t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
   document.addEventListener("keydown", (e) => {
-    if (e.code !== "Space" || e.repeat || typing(e.target) || !ws || !ready) return;
+    if (e.code !== "Space" || e.repeat || typing(e.target) || !ws || !ready || hands.on) return;
     if (!["talk"].includes(els.talk.dataset.mode)) return;
     e.preventDefault(); spaceHeld = true; onTalk();
   });
@@ -552,6 +678,18 @@
     e.preventDefault(); spaceHeld = false; finishRecording();
   });
   window.addEventListener("beforeunload", () => { if (ws) ws.close(); });
+
+  // Download the VAD model and runtime (~17 MB) in the background once the page is idle, so "Start call" finds them
+  // in the browser cache (the server lets it keep /vendor/ files for a week). Skipped when the visitor asked their
+  // browser to save data.
+  function prefetchVad() {
+    if (navigator.connection && navigator.connection.saveData) return;
+    ["silero_vad_v5.onnx", "ort-wasm-simd-threaded.wasm", "ort-wasm-simd-threaded.mjs", "vad.worklet.bundle.min.js"]
+      .forEach((f) => fetch(VAD_BASE + f, { priority: "low" }).then((r) => r.arrayBuffer()).catch(() => {}));
+  }
+  const whenIdle = window.requestIdleCallback || ((fn) => setTimeout(fn, 1500));
+  if (document.readyState === "complete") whenIdle(prefetchVad, { timeout: 4000 });
+  else window.addEventListener("load", () => whenIdle(prefetchVad, { timeout: 4000 }));
 
   render();
 })();

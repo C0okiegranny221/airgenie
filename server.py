@@ -4,7 +4,8 @@
 
 Protocol (JSON text frames, plus binary frames for audio):
   browser -> server   {"type": "start", "elderly"?}        open the call (greeting is spoken)
-                      <binary> int16 LE mono 16 kHz         one whole utterance (push-to-talk release)
+                      <binary> int16 LE mono 16 kHz         one whole utterance, cut by Silero VAD in the page when
+                                                            the caller pauses (push-to-talk release as a fallback)
                       {"type": "text", "text": "..."}       typed instead of spoken
                       {"type": "elderly", "on": bool}       elderly mode switch (slower, simpler replies)
                       {"type": "repeat"}                    say the last reply again (no LLM call)
@@ -21,6 +22,8 @@ Protocol (JSON text frames, plus binary frames for audio):
                       {"type": "handoff_offer" | "handoff_ringing" | "handoff_live" | "handoff_result", ...}
                       {"type": "callback_offer", "department", "phone"} | {"type": "callback_booked", ...}
                       {"type": "callback_invalid", "message"}
+                      {"type": "booking", "pnr", "passengers", "flights", "status"}   a booking was found (PNR capture)
+                      handoff_offer carries "reason": "upset" when the caller sounded upset (sentiment escalation)
 
 The operations console (web/console.html) has its own socket, /ws/console: see ops/console.py.
 
@@ -41,8 +44,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from agent import caller_mode
-from agent import language as language_mod
+from agent import caller_mode, fillers
 from agent import summary as summary_mod
 from agent.end_detection import is_goodbye
 from agent.llm import make_agent
@@ -71,7 +73,6 @@ MIN_SPEECH_S = 0.3
 # FILLER_MIN_WAIT_S after the model was asked, so a quick answer isn't preceded by a pointless filler.
 FILLER_AFTER_S = 1.2
 FILLER_MIN_WAIT_S = 0.4
-FILLERS = {"english": "One moment, let me check that.", "hinglish": "एक सेकंड, मैं चेक करती हूँ।"}
 
 _cache: dict[str, list[tuple[str, bytes]]] = {}
 _hub = console_mod.Hub()  # the operations console: agents on duty, transfers, calls in progress
@@ -111,8 +112,8 @@ def _warm() -> None:
         retrieve(q, None, {"route_type": "domestic"}, language=lang)
     tts.warmup()
     stt.warmup()
-    for lang, line in FILLERS.items():
-        _cache_line(f"filler:{lang}", line)
+    for key, line in fillers.keys():  # topic-matched "one moment" lines (agent/fillers.py)
+        _cache_line(key, line)
     for lang in ("english", "hinglish"):
         _cache_line(f"farewell:{lang}", farewell(lang))
         for kind, lines in handoff.LINES.items():
@@ -190,6 +191,9 @@ class Call:
         self.callback_offered = False
         self.department, self.route_why = departments.DEFAULT, "no clear topic yet"
         self.last_reply: tuple[str, list[tuple[str, bytes]]] | None = None  # (text, clips) for "say that again"
+        self.fillers = fillers.Picker()  # cycles the filler lines so the caller doesn't hear the same one twice
+        self.shown_pnrs: set[str] = set()  # bookings already shown on the caller's page
+        self.escalation_sent = False
 
     @property
     def transfer(self) -> "console_mod.Transfer | None":
@@ -202,6 +206,17 @@ class Call:
         for sentence, audio in clips:
             await self.send("audio", text=sentence, filler=filler)
             await self.ws.send_bytes(audio)
+
+    def warm_llm(self) -> None:
+        """Warm this call's LLM connection and prompt cache (OpenAICompatAgent.warm) without delaying the greeting."""
+        warm = getattr(self.agent, "warm", None)
+        if warm is None:
+            return
+
+        def run():
+            r = warm()
+            log(f"[{self.session.call_id}] LLM warm-up {r['model']}: {r['ms']} ms{' ' + r['error'] if r['error'] else ''}")
+        threading.Thread(target=run, daemon=True).start()
 
     def clips(self, key: str) -> list[tuple[str, bytes]]:
         """A cached fixed line, at elderly-mode speed when that is on."""
@@ -245,7 +260,7 @@ class Call:
         if not self.last_reply:
             return False
         if text is not None:
-            await self.send("transcript", text=text, language=language_mod.detect(text))
+            await self.send("transcript", text=text, language=self.session.decide_language(text))
         reply, clips = self.last_reply
         await self.send("delta", text=reply)
         await self.send("status", state="speaking")
@@ -256,7 +271,7 @@ class Call:
         return True
 
     async def turn(self, text: str, t_input: float, stt_ms: int | None = None) -> None:
-        lang = language_mod.detect(text)
+        lang = self.session.decide_language(text)  # fixed for the call once decided
         if caller_mode.asks_to_repeat(text) and await self.repeat_last(text):
             return
         await self.send("transcript", text=text, language=lang)
@@ -320,7 +335,7 @@ class Call:
                     first_audio_ms = round((time.perf_counter() - t_input) * 1000)
                     await self.send("status", state="speaking")
                 if kind == "filler":
-                    await self.play(self.clips(f"filler:{rest[0]}"), filler=True)
+                    await self.play(self.clips(self.fillers.next(text, rest[0])), filler=True)
                 else:
                     spoken.append((rest[0], rest[1]))
                     await self.play([(rest[0], rest[1])])
@@ -346,9 +361,36 @@ class Call:
             tools=[c["name"] for c in (record or {}).get("tool_calls", [])], model=(record or {}).get("model"))
         if self.session.elderly and not was_elderly:
             await self.send("elderly", on=True, auto=True)
+        await self.show_bookings(record)
         await self.track(text)
+        await self.maybe_escalate()
         await self.maybe_offer_handoff(text, (record or {}).get("assistant_text", ""))
         await self.send("status", state="idle")
+
+    async def show_bookings(self, record: dict | None) -> None:
+        """PNR capture: the first time a booking is found in this call (looked up ahead of the turn or by the model),
+        show it on the caller's page."""
+        for call in (record or {}).get("tool_calls", []):
+            out = call.get("output") or {}
+            if call.get("name") != "get_booking" or not out.get("found"):
+                continue
+            card = booking_card(out)
+            if card["pnr"] in self.shown_pnrs:
+                continue
+            self.shown_pnrs.add(card["pnr"])
+            await self.send("booking", **card)
+
+    async def maybe_escalate(self) -> None:
+        """Sentiment escalation (agent/sentiment.py): once the caller sounds angry, or upset twice, offer a person
+        and flag the call on the console (track() already sent the flag). Once per call."""
+        if not self.session.escalated or self.escalation_sent:
+            return
+        self.escalation_sent = True
+        log(f"[{self.session.call_id}] escalated: caller sounds upset ({self.session.upset_turns} upset turns)")
+        if not self.handoff_offered and handoff.enabled():
+            self.handoff_offered = True
+            await self.send("handoff_offer", available=True, department=self.department,
+                            department_label=departments.label(self.department), reason="upset")
 
     async def maybe_offer_handoff(self, caller_text: str, reply: str) -> None:
         """Show "Talk to a person" once the caller asks for one or AirGenie offers one."""
@@ -591,6 +633,16 @@ def _summary_ticket(summary: dict | None, call: "Call") -> None:
                    summary=handoff.summary_data(summary), handoff=summary.get("handoff"))
 
 
+def booking_card(out: dict) -> dict:
+    """The few booking facts the caller's page shows when a booking is found."""
+    b, segs = out.get("booking") or {}, out.get("segments") or []
+    first = segs[0] if segs else {}
+    return {"pnr": b.get("pnr"), "passengers": [p.get("name") for p in b.get("passengers", [])],
+            "flights": [{k: s.get(k) for k in ("flight_no", "from_city", "to_city", "scheduled_departure", "status",
+                                                "delay_minutes")} for s in segs],
+            "status": first.get("status")}
+
+
 async def _finish_in_background(call: "Call") -> None:
     """Socket closed without a hang-up: still save the summary and send it on."""
     await _hub.end_call(call.session.call_id)
@@ -639,6 +691,7 @@ async def ws_call(ws: WebSocket):
             if kind == "start":
                 call.session.elderly = bool(data.get("elderly"))
                 await call.send("ready", call_id=call.session.call_id, summaries=notify.channel())
+                call.warm_llm()  # in the background, while the greeting plays
                 await call.send("delta", text=GREETING)
                 await call.send("status", state="speaking")
                 await call.play(call.clips("greeting"))
@@ -764,6 +817,16 @@ async def ws_console(ws: WebSocket):
             await agent.transfer.call.end_handoff("agent disconnected")
         log(f"[console] {agent.name} disconnected")
         await _hub.push_agents()
+
+
+@app.middleware("http")
+async def cache_vendor_files(request, call_next):
+    """The VAD model and WebAssembly runtime (~17 MB, web/vendor/) change only with a library update, so browsers
+    keep them for a week: the page prefetches them, and a later Start call finds them in the cache."""
+    response = await call_next(request)
+    if request.url.path.startswith("/vendor/"):
+        response.headers["Cache-Control"] = "public, max-age=604800"
+    return response
 
 
 app.mount("/", StaticFiles(directory=ROOT / "web", html=True), name="web")

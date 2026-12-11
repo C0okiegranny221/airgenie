@@ -5,6 +5,7 @@ from types import SimpleNamespace as NS
 import pytest
 
 import handoff
+from agent import fillers
 
 
 @pytest.mark.parametrize("text,asks", [
@@ -79,7 +80,8 @@ def app(tmp_path, monkeypatch):
 def _cache_keys():
     keys = ["greeting", "greeting:slow"]
     for lang in ("english", "hinglish"):
-        keys += [f"filler:{lang}", f"farewell:{lang}"] + [f"handoff_{k}:{lang}" for k in handoff.LINES]
+        keys += [f"farewell:{lang}"] + [f"handoff_{k}:{lang}" for k in handoff.LINES]
+    keys += [k for k, _ in fillers.keys()]
     return keys + [k + ":slow" for k in keys]
 
 
