@@ -25,7 +25,8 @@ uv sync                                      # install (macOS Apple Silicon; als
 .venv/bin/python -m agent.provider_check     # live provider check (makes API calls)
 ```
 
-There is no linter or build step. The web UI is plain HTML/CSS/JS in `web/` served by `server.py` (no bundler).
+There is no linter or build step. The web UI is plain HTML/CSS/JS in `web/` served by `server.py` (no bundler). After
+changing `app.js`, `builder.js` or `styles.css`, bump its `?v=` number in `web/index.html` so browsers reload it.
 
 Side effect to know: `reporting.py` appends every pytest run, call, benchmark and eval to `report/` (gitignored),
 via `tests/conftest.py` for tests. Set `REPORT=0` for throwaway runs. Calls also write `calls/<call_id>/`.
@@ -67,7 +68,8 @@ early (including at the Hindi danda `।`).
 - JSON frames carry control and text. Binary frames from the browser are one whole 16 kHz int16 utterance, except
   during a live handover, when they are relayed PCM. The protocol is in the module docstring.
 - The caller page is hands-free: Silero VAD runs in the browser (`hands` in `web/app.js`; library, model and ONNX
-  runtime vendored in `web/vendor/vad/`, see its README) and sends each utterance when the caller pauses. While
+  runtime vendored in `web/vendor/vad/`, see its README) and sends each utterance when the caller pauses
+  (`PAUSE_MS` 1.3 s, elderly 2 s; 0.8 s cut callers off mid-sentence). While
   AirGenie's audio plays, stricter thresholds apply and confident speech stops playback (barge-in). If the VAD can't
   load, the page falls back to push-to-talk. The talk button is a mic on/off switch in hands-free mode.
 - Each turn runs `llm_worker` and `tts_worker` threads joined by queues. If no text arrives about 1.2 s after the
@@ -122,6 +124,13 @@ early (including at the Hindi danda `।`).
   at hang-up `custom.report` makes the after-call report the profile defines, shown on the page only.
 - The page runs the call in the main call panel (`window.AirGenieCall.startCustom` in `web/app.js`), with a "Demo
   agent" banner, the profile's "Try saying" lines, and a "Want this for your business?" panel after the report.
+- Hidden agents: `custom.HIDDEN_SAMPLES` are hand-written agents that are never listed as chips.
+  `custom.hidden_match` (rules in `HIDDEN_ROUTES`) sends a matching description straight to one, with no LLM call
+  and no rate-limit use; today a hiring screen for a software/SDE role → `sample-hiring-sde`.
+- Languages: `custom.LANGUAGES` is english / hindi / hinglish. The card's choice picks the greeting and sets the
+  Hindi reply style (`system_prompt(..., style)`); every sample needs all three greetings, Hindi and Hinglish in
+  Devanagari only (tested). "Hear it" on the card plays `GET /api/agents/{id}/preview?voice=&language=`, built from
+  the same per-voice clip cache the call uses, so a call started after a preview greets with no wait.
 
 **Summaries and notifications.** `agent/summary.generate` runs at hang-up, checks that every quoted figure appears
 in what was said or returned by a tool, and saves `summary.json`/`summary.md`. `notify.send_summary` sends to
