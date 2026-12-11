@@ -47,6 +47,19 @@ def _transcribe_english(audio: np.ndarray) -> str:
     return "" if echo else text
 
 
+# What the Hinglish model writes for noise or echo (its training data had empty transcripts stored as "nan"): treated
+# as no speech, or hands-free mode would turn a cough into a turn (2026-12-11: a "nan" turn ran a booking tool).
+JUNK = {"nan", "none", "null", "n/a", "na", "..."}
+
+
+def clean(text: str) -> str:
+    """'' for a transcript with no real words."""
+    t = text.strip()
+    if t.lower().strip(" .!?,") in JUNK or not any(ch.isalpha() for ch in t):
+        return ""
+    return t
+
+
 def transcribe(audio: np.ndarray, sample_rate: int = 16000) -> str:
     """Transcribe float32 mono 16 kHz audio. Returns '' for silence or very short audio."""
     if sample_rate != 16000:
@@ -55,7 +68,7 @@ def transcribe(audio: np.ndarray, sample_rate: int = 16000) -> str:
     if len(audio) < MIN_SECONDS * sample_rate or float(np.abs(audio).max(initial=0)) < 1e-3:
         return ""
     with LOCK:
-        return _transcribe_hinglish(audio) if CONFIG.stt_engine == "hinglish" else _transcribe_english(audio)
+        return clean(_transcribe_hinglish(audio) if CONFIG.stt_engine == "hinglish" else _transcribe_english(audio))
 
 
 def warmup() -> float:

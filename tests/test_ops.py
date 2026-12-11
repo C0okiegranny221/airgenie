@@ -154,3 +154,14 @@ def test_elderly_mode_reaches_the_model_but_not_the_system_prompt(store):
     s.add_user_turn("what is the baggage limit", [])
     assert "<caller_mode>elderly</caller_mode>" in s.api_messages[-1]["content"]
     assert "<caller_mode>elderly</caller_mode>" in system_prompt()   # the rule, explained once in the cached prompt
+
+
+def test_misheard_wheelchair_still_routes_to_special_assistance():
+    from ops import departments
+
+    # the real call of 2026-12-11: a delayed booking (refunds hint) and "wheelchair" misheard every time
+    turns = [{"user_text": "Mera PNR M4D8RT hai, mujhe apni mother ke lie teacher service book karaani hai.",
+              "tool_calls": [{"name": "get_booking"}]},
+             {"user_text": "Yah wheel se service neha sharma ke lie hai."},
+             {"user_text": "Aur mujhe wheel chaar service book karaana hai."}]
+    assert departments.route(turns, {"flight_status": "delayed"})[0] == "special_assistance"

@@ -1,6 +1,7 @@
 """One caller turn, shared by the text chat and the voice loop:
 caller details -> retrieval -> LLM (streamed, with tools) -> turn record."""
 import json
+import re
 import time
 
 from agent import summary as summary_mod
@@ -21,7 +22,45 @@ def run_turn(session: CallSession, agent, text: str):
     session.add_user_turn(text, r.chunks, build_query(text, previous, session.caller_details), extra, prefetched)
     session.pending_latency = {"retrieval": round((time.perf_counter() - t0) * 1000),
                                "retrieval_detail": {"prep": round((t1 - t0) * 1000), **r.timings_ms}}
-    yield from agent.respond(session)
+    yield from strip_tags(agent.respond(session))
+
+
+TAG_RE = re.compile(r"</?[a-z_]+>")
+TAG_PAIR_RE = re.compile(r"<([a-z_]+)>[^<]{0,80}</\1>")  # <caller_mode>normal</caller_mode>: tag and its content
+OPEN_TAG_RE = re.compile(r"<([a-z_]+)>")
+
+
+def _untag(text: str) -> str:
+    return TAG_RE.sub("", TAG_PAIR_RE.sub("", text))
+
+
+def _hold_from(text: str) -> int:
+    """Where an unfinished tag starts at the end of the text (-1 if none): a '<' not yet closed by '>', or an
+    opening tag whose closing tag hasn't arrived."""
+    cut = text.rfind("<")
+    if cut != -1 and ">" not in text[cut:] and len(text) - cut < 40:
+        return cut
+    opened = list(OPEN_TAG_RE.finditer(text))
+    if opened:
+        m = opened[-1]
+        if f"</{m.group(1)}>" not in text[m.end():] and len(text) - m.start() < 120:
+            return m.start()
+    return -1
+
+
+def strip_tags(pieces):
+    """Drop message-format tags the model sometimes copies into its reply (2026-12-11: a reply began with
+    "<caller_mode>normal</caller_mode>", which would be read aloud), with their content. A tag split across
+    streamed pieces is held back until it closes."""
+    held = ""
+    for piece in pieces:
+        text = held + piece
+        cut = _hold_from(text)
+        held, text = (text[cut:], text[:cut]) if cut != -1 else ("", text)
+        if text := _untag(text):
+            yield text
+    if held:
+        yield _untag(held)
 
 
 def _prefetch_booking(session: CallSession, text: str) -> tuple[str | None, list]:

@@ -100,3 +100,56 @@ def test_telegram_html_escapes_content_and_routing(monkeypatch):
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "t"); monkeypatch.setenv("TELEGRAM_CHAT_ID", "1")
     monkeypatch.setenv("TWILIO_ACCOUNT_SID", "AC"); monkeypatch.setenv("TWILIO_AUTH_TOKEN", "x"); monkeypatch.setenv("WHATSAPP_TO", "+91")
     assert notify.channel() == "telegram"
+
+
+def test_junk_transcripts_count_as_no_speech():
+    from voice.stt import clean
+
+    for junk in ["nan", "NaN.", " None ", "...", "?!", ""]:
+        assert clean(junk) == ""
+    assert clean(" Meri flight late hai ") == "Meri flight late hai"
+    assert clean("नमस्ते") == "नमस्ते"
+    assert clean("Nancy here") == "Nancy here"
+
+
+def test_tags_are_never_spoken_even_when_split_across_pieces():
+    from agent.pipeline import strip_tags
+
+    pieces = ["<caller_mo", "de>normal</caller_mode>\nफ़्लाइट का स्टे", "टस लेट है।"]
+    assert "".join(strip_tags(iter(pieces))) == "\nफ़्लाइट का स्टेटस लेट है।"
+    assert "".join(strip_tags(iter(["15 < 20 kg, ", "fine."]))) == "15 < 20 kg, fine."   # not a tag: kept
+
+
+def test_console_frames_arrive_in_order_from_any_thread():
+    import asyncio
+    import threading
+
+    from ops.console import Agent
+
+    class SlowSocket:
+        def __init__(self):
+            self.got = []
+
+        async def send_text(self, text):
+            await asyncio.sleep(0.001 * (len(self.got) % 3))   # uneven send times
+            self.got.append(text)
+
+    async def main():
+        ws = SlowSocket()
+        agent = Agent(ws, "test")
+        for i in range(20):
+            agent.post(str(i))
+        t = threading.Thread(target=lambda: [agent.post(str(i)) for i in range(20, 40)])
+        t.start(); t.join()
+        while len(ws.got) < 40:
+            await asyncio.sleep(0.01)
+        agent.close()
+        return ws.got
+
+    assert asyncio.run(main()) == [str(i) for i in range(40)]
+
+
+def test_tag_split_inside_its_content_is_still_dropped():
+    from agent.pipeline import strip_tags
+
+    assert "".join(strip_tags(iter(["<caller_mode>norm", "al</caller_mode>जी हाँ।"]))) == "जी हाँ।"

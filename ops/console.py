@@ -34,25 +34,34 @@ class Agent:
         self.on_duty: set[str] = set(departments.DEPARTMENTS)
         self.transfer: "Transfer | None" = None
         self.loop = asyncio.get_running_loop()  # the loop that owns this agent's socket
+        # One queue and one writer per socket: frames go out one at a time and in order. (One task per frame let
+        # sends overlap and arrive out of order under load, e.g. "call" after "call_gone" left a dead call shown.)
+        self.outbox: asyncio.Queue[str] = asyncio.Queue()
+        self.writer = self.loop.create_task(self._write())
 
-    def post(self, text: str) -> None:
-        """Queue a text frame from any thread or loop; it is sent on the agent's own loop."""
-        async def go():
+    async def _write(self) -> None:
+        while True:
+            text = await self.outbox.get()
             try:
                 await self.ws.send_text(text)
             except Exception:
                 pass
 
+    def close(self) -> None:
+        self.writer.cancel()
+
+    def post(self, text: str) -> None:
+        """Queue a text frame from any thread or loop; the agent's writer sends it on its own loop, in order."""
+        if self.loop.is_closed():
+            return
         try:
             running = asyncio.get_running_loop()
         except RuntimeError:
             running = None
-        if self.loop.is_closed():
-            return
         if running is self.loop:
-            self.loop.create_task(go())
+            self.outbox.put_nowait(text)
         else:
-            asyncio.run_coroutine_threadsafe(go(), self.loop)
+            self.loop.call_soon_threadsafe(self.outbox.put_nowait, text)
 
     async def send(self, kind: str, **payload) -> None:
         """Same queue as broadcasts, so this agent's messages keep their order."""

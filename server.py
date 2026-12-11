@@ -284,6 +284,9 @@ class Call:
             await self.send("error", message="This demo call has reached its turn limit. Hang up to get the summary.")
             return
         await self.send("status", state="thinking")
+        # Console first, so the department sees what the caller just said at once instead of after the whole
+        # spoken reply (track() runs again at the end with the routing and mood this turn produced).
+        await self.track(text)
         was_elderly = self.session.elderly
 
         out: asyncio.Queue = asyncio.Queue()
@@ -813,6 +816,7 @@ async def ws_console(ws: WebSocket):
         pass
     finally:
         _hub.agents.discard(agent)
+        agent.close()
         if agent.transfer is not None and agent.transfer.status == "live":
             await agent.transfer.call.end_handoff("agent disconnected")
         log(f"[console] {agent.name} disconnected")

@@ -23,9 +23,10 @@ KEYWORDS = {
                r"lost|damaged|samaan|saman|बैगेज|सामान|किलो",
     "booking_changes": r"\bchange|reschedul|\bcancel\b|cancellation|date change|name correction|spelling|\bseat\b|upgrade|"
                        r"another flight|earlier flight|later flight|look-?in|बदल|कैंसिल|सीट|तारीख",
-    "special_assistance": r"wheel ?chair|assistance|disab|blind|visually|deaf|hearing|pregnan|infant|baby|"
+    # "wheel" alone: speech recognition writes wheelchair as "wheel chaar", "wheel se service", "will chair" (2026-12-11)
+    "special_assistance": r"wheel|will ?chair|assistance|escort|stairs|seedhi|chal nahi (sakt|pa)|disab|blind|visually|deaf|hearing|pregnan|infant|baby|"
                           r"elderly|senior|old (man|woman|lady|parents?|mother|father)|medical|oxygen|stretcher|"
-                          r"escort|unaccompanied|व्हीलचेयर|सहायता|बुज़ुर्ग|गर्भवती",
+                          r"unaccompanied|व्हील|सहायता|सीढ़ी|बुज़ुर्ग|गर्भवती",
 }
 _COMPILED = {d: re.compile(p, re.I) for d, p in KEYWORDS.items()}
 
