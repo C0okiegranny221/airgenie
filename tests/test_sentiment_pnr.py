@@ -56,7 +56,7 @@ def test_two_frustrated_turns_escalate(session):
 def test_greeting_asks_for_the_pnr():
     from agent.prompts import GREETING
 
-    assert "PNR and last name" in GREETING and "पी एन आर" in GREETING
+    assert "पी एन आर और लास्ट नेम" in GREETING
 
 
 # ---------- what the server sends ----------

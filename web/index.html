@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#F2C200">
 <link rel="preload" href="/fonts/anek-latin-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%23F2C200'/%3E%3Crect x='2' y='2' width='28' height='28' rx='3' fill='none' stroke='%23111' stroke-width='2.5'/%3E%3Ctext x='16' y='22.5' font-family='Arial' font-weight='900' font-size='16' text-anchor='middle' fill='%23111'%3EAG%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="/styles.css?v=3">
+<link rel="stylesheet" href="/styles.css?v=5">
 </head>
 <body>
 
@@ -27,6 +27,7 @@
 <header class="strip">
   <p class="strip__note"><span lang="hi">स्वतंत्र डेमो</span> · Independent demo, not affiliated with IndiGo</p>
   <nav class="strip__nav" aria-label="Sections">
+    <a href="#build"><span lang="hi">अपना एजेंट</span> Build your own</a>
     <a href="#bookings"><span lang="hi">बुकिंग</span> Bookings</a>
     <a href="#how"><span lang="hi">कैसे</span> How it works</a>
     <a href="#results"><span lang="hi">नतीजे</span> Results</a>
@@ -50,6 +51,10 @@
   <section class="console" id="try" aria-label="Live call">
     <span class="rivet rivet--tl"></span><span class="rivet rivet--tr"></span>
     <div class="console__controls">
+      <div class="console__agent" id="console-agent" hidden>
+        <p><span class="console__agent-kicker">Demo agent</span> <b id="console-agent-name"></b></p>
+        <button class="console__agent-back" id="console-agent-back" type="button">Back to AirGenie</button>
+      </div>
       <div class="signal" id="signal" data-state="offline" role="status" aria-live="polite">
         <svg class="signal__glyph" aria-hidden="true"><use href="#i-phone"/></svg>
         <span class="signal__text"><span lang="hi" id="signal-hi">लाइन खाली है</span><span id="signal-en">Line free. Start a call.</span></span>
@@ -127,7 +132,12 @@
         </li>
       </ol>
 
-      <div class="tickets">
+      <div class="tickets" id="custom-tickets" hidden>
+        <h2 class="tickets__title"><span lang="hi">ये कहकर देखिए</span> Try saying</h2>
+        <ul class="tickets__list" id="custom-tickets-list"></ul>
+      </div>
+
+      <div class="tickets tickets--airline">
         <h2 class="tickets__title"><span lang="hi">ये पूछकर देखिए</span> Try asking</h2>
         <ul class="tickets__list">
           <li><button class="ticket" type="button" data-q="Meri flight teen ghante late hai, mujhe kya milega?"><span class="ticket__lang">Hinglish</span>Meri flight teen ghante late hai, mujhe kya milega?</button></li>
@@ -143,6 +153,24 @@
       <section class="summary" id="summary" hidden aria-labelledby="summary-title">
         <h2 id="summary-title" class="summary__title"><span lang="hi">कॉल का सारांश</span> Call summary</h2>
         <p class="summary__narrative" id="summary-narrative"></p>
+        <dl class="summary__report" id="summary-report" hidden></dl>
+        <div class="summary__want" id="summary-want" hidden>
+          <button class="plate plate--go plate--small" id="want" type="button" aria-expanded="false" aria-controls="want-panel">
+            <svg aria-hidden="true"><use href="#i-person"/></svg>
+            <span class="plate__label"><span lang="hi">अपने बिज़नेस के लिए चाहिए?</span><span>Want this for your business?</span></span>
+          </button>
+          <div class="want" id="want-panel" hidden>
+            <p class="want__title">What the full service adds to this demo</p>
+            <ul class="want__list">
+              <li><b>Your own knowledge.</b> Answers from your documents, price lists and policies, with every figure checked against the source.</li>
+              <li><b>Your systems.</b> Real lookups and changes in your CRM, booking or ticketing tools, with identity checks.</li>
+              <li><b>Your phone lines.</b> Inbound numbers and outbound calling campaigns, not just a browser call.</li>
+              <li><b>Your team in the loop.</b> Handover to a person, callbacks, a live agent console and after-call reports in your tools.</li>
+              <li><b>More languages and voices.</b> Regional Indian languages and premium voices on request.</li>
+            </ul>
+            <p class="want__note">This demo doesn't collect contact details. Ask the AirGenie team at the event to get started.</p>
+          </div>
+        </div>
         <div class="summary__wa" id="summary-wa">
           <p class="summary__wa-status" id="summary-wa-status"></p>
           <pre class="summary__wa-body" id="summary-wa-body"></pre>
@@ -153,6 +181,26 @@
         </button>
       </section>
     </div>
+  </section>
+
+  <section class="build" id="build" aria-labelledby="build-title">
+    <div class="section-head">
+      <h2 id="build-title" class="section-head__title"><span lang="hi">अपना एजेंट बनाइए</span> Build your own agent</h2>
+      <p class="section-head__lede">Describe any business and what its voice agent should do. AirGenie writes the agent in a few seconds, and you can call it right here, in Hindi or English, on the same voice pipeline. The businesses, people and figures in these demos are made up.</p>
+    </div>
+    <form class="build__ask" id="build-form" autocomplete="off">
+      <label class="type__label" for="build-input"><span lang="hi">अपना बिज़नेस बताइए</span> Describe your business and its agent</label>
+      <div class="build__bar">
+        <textarea class="build__input" id="build-input" rows="2" maxlength="800" placeholder="A receptionist for a dental clinic in Jaipur that books appointments and answers questions about fees, in Hindi and English"></textarea>
+        <button class="build__send" id="build-send" type="submit" aria-label="Create the agent"><svg aria-hidden="true"><use href="#i-send"/></svg></button>
+      </div>
+      <p class="build__status" id="build-status" role="status" aria-live="polite"></p>
+    </form>
+    <div class="build__examples">
+      <h3 class="tickets__title"><span lang="hi">या कोई उदाहरण चुनिए</span> Or start from an example</h3>
+      <ul class="build__samples" id="build-samples"></ul>
+    </div>
+    <article class="agent" id="agent-card" hidden aria-labelledby="agent-business"></article>
   </section>
 
   <section class="timetable" id="bookings" aria-labelledby="bookings-title">
@@ -291,6 +339,7 @@
 <script src="/vendor/vad/ort.wasm.min.js" defer></script>
 <script src="/vendor/vad/bundle.min.js" defer></script>
 <script src="/live-audio.js" defer></script>
-<script src="/app.js?v=4" defer></script>
+<script src="/app.js?v=7" defer></script>
+<script src="/builder.js?v=3" defer></script>
 </body>
 </html>

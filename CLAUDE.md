@@ -110,6 +110,19 @@ early (including at the Hindi danda `।`).
   tied to the prompt's exact button wording ("Talk to a person" / "टॉक टू ए पर्सन"): change both together.
 - Twilio voice was tried and abandoned: the free trial can't place server-initiated calls.
 
+**Custom demo agents** ("Build your own agent" on the home page; `agent/custom.py`, `web/builder.js`):
+- A visitor describes a business; `POST /api/agents` makes one structured LLM call (`custom.generate`, rate-limited
+  per visitor) that returns an agent profile or a refusal. The seven example chips are hand-written `custom.SAMPLES`
+  (`GET /api/agents/samples`): no LLM call. Generated profiles live in memory (`custom.STORE`, newest 300); a call
+  names its agent by id, so the page can't hand the server an unchecked profile.
+- A custom call is the same `/ws` call (`start` with `agent`, `voice`, `language`): `Call.custom` set, the agent gets
+  `custom.system_prompt` (profile inside a fixed template whose rules come last and always apply) and no tools, and
+  `custom.run_turn` skips search and booking lookup. Male or female Kokoro voice pairs (`custom.VOICES`); a male
+  voice turns off the feminine first-person fix in `voice/tts.py`. No console, handover, booking cards or Telegram;
+  at hang-up `custom.report` makes the after-call report the profile defines, shown on the page only.
+- The page runs the call in the main call panel (`window.AirGenieCall.startCustom` in `web/app.js`), with a "Demo
+  agent" banner, the profile's "Try saying" lines, and a "Want this for your business?" panel after the report.
+
 **Summaries and notifications.** `agent/summary.generate` runs at hang-up, checks that every quoted figure appears
 in what was said or returned by a tool, and saves `summary.json`/`summary.md`. `notify.send_summary` sends to
 Telegram if it is configured, otherwise to WhatsApp (Twilio sandbox, capped by `WHATSAPP_MAX_SENDS`). Message text

@@ -114,10 +114,12 @@ def feminine_first_person(text: str) -> str:
     return text
 
 
-def normalize_hindi(text: str) -> str:
+def normalize_hindi(text: str, feminine: bool = True) -> str:
     """Hindi-voice fixes: flight numbers and PNRs spelled out, English words in Latin script turned into Devanagari,
-    and Devanagari loanword spellings the voice mispronounces corrected."""
-    text = feminine_first_person(text)
+    and Devanagari loanword spellings the voice mispronounces corrected. feminine=False for a male voice (custom
+    demo agents), which must not have its first person turned feminine."""
+    if feminine:
+        text = feminine_first_person(text)
     for pattern, repl in HINDI_REPLACEMENTS:  # first, so "7kg" and URLs aren't spelled as codes
         text = re.sub(pattern, repl, text)
     text = FLIGHT_RE.sub(_flight, text)
@@ -130,10 +132,13 @@ def is_hindi(text: str) -> bool:
     return bool(DEVANAGARI.search(text))
 
 
-def normalize(text: str) -> str:
-    """Make text speakable: currency, units and acronyms spelled out; markdown stripped."""
+def normalize(text: str, feminine: bool = True, airline: bool = True) -> str:
+    """Make text speakable: currency, units and acronyms spelled out; markdown stripped. airline=False (custom demo
+    agents) doesn't say a URL is "the IndiGo website"."""
+    if not airline:
+        text = re.sub(r"https?://\S+", "वेबसाइट" if is_hindi(text) else "the website", text)
     if is_hindi(text):
-        text = normalize_hindi(text)
+        text = normalize_hindi(text, feminine)
     else:
         for pattern, repl in ENGLISH_REPLACEMENTS:
             text = re.sub(pattern, repl, text)
@@ -157,13 +162,20 @@ def _hindi():
     return KPipeline(lang_code="h", repo_id="hexgrad/Kokoro-82M", model=_english().model)
 
 
-def synthesize(text: str, voice: str | None = None, speed: float = 1.0) -> np.ndarray:
-    """Float32 mono audio at CONFIG.tts_rate for one piece of text. speed < 1 speaks more slowly (elderly mode)."""
+def synthesize(text: str, voice: str | None = None, speed: float = 1.0, voices: tuple[str, str] | None = None,
+               airline: bool = True) -> np.ndarray:
+    """Float32 mono audio at CONFIG.tts_rate for one piece of text. speed < 1 speaks more slowly (elderly mode).
+    voices: an (English, Hindi) voice pair, picked by the text's script (custom demo agents); a male pair ("hm_")
+    also turns off the feminine first-person fix."""
     hindi = is_hindi(text) or (voice or "").startswith(("hf_", "hm_"))
     pipeline = _hindi() if hindi else _english()
+    if voices and not voice:
+        voice = voices[1] if hindi else voices[0]
     voice = voice or (CONFIG.tts_voice_hindi if hindi else CONFIG.tts_voice)
+    feminine = not (voices and voices[1].startswith("hm_"))
     with LOCK:
-        chunks = [r.audio for r in pipeline(normalize(text), voice=voice, speed=speed) if r.audio is not None]
+        chunks = [r.audio for r in pipeline(normalize(text, feminine, airline), voice=voice, speed=speed)
+                  if r.audio is not None]
     if not chunks:
         return np.zeros(0, dtype=np.float32)
     return np.concatenate([np.asarray(c, dtype=np.float32) for c in chunks])

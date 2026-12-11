@@ -60,13 +60,16 @@ class ClaudeAgent:
         self.model = model or (CONFIG.model if CONFIG.provider == "claude" else PROVIDERS["claude"]["model"])
         self.effort = effort or CONFIG.live_effort
         self.last_turn = TurnResult()
+        self.system: str | None = None  # overridable per call, as in OpenAICompatAgent
+        self.tools: list | None = None
+        self.apology = error_line
 
     def _stream(self, session: CallSession):
         return self.client.beta.messages.stream(
             model=self.model,
             max_tokens=CONFIG.live_max_tokens,
-            system=[{"type": "text", "text": system_prompt()}],
-            tools=STREAM_TOOLS,
+            system=[{"type": "text", "text": self.system or system_prompt()}],
+            **({"tools": STREAM_TOOLS} if self.tools is None else {"tools": self.tools} if self.tools else {}),
             messages=session.api_messages,
             cache_control={"type": "ephemeral"},
             output_config={"effort": self.effort},
@@ -97,7 +100,7 @@ class ClaudeAgent:
                 raise
             except anthropic.APIError as e:
                 result.stop_reason = f"error:{type(e).__name__}"
-                line = (" " if result.text and not result.text.endswith((" ", "\n")) else "") + error_line(session.language)
+                line = (" " if result.text and not result.text.endswith((" ", "\n")) else "") + self.apology(session.language)
                 result.text += line
                 yield line
                 session.add_message({"role": "assistant", "content": [{"type": "text", "text": line.strip()}]})

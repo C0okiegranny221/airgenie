@@ -4,6 +4,10 @@
 
 Protocol (JSON text frames, plus binary frames for audio):
   browser -> server   {"type": "start", "elderly"?}        open the call (greeting is spoken)
+                      {"type": "start", "agent", "voice", "language", "elderly"?}   a custom demo agent's call
+                                                            (agent/custom.py): agent id from /api/agents, voice
+                                                            female|male, language english|hindi|hinglish (the
+                                                            greeting, and how to reply to Hindi speakers)
                       <binary> int16 LE mono 16 kHz         one whole utterance, cut by Silero VAD in the page when
                                                             the caller pauses (push-to-talk release as a fallback)
                       {"type": "text", "text": "..."}       typed instead of spoken
@@ -24,6 +28,11 @@ Protocol (JSON text frames, plus binary frames for audio):
                       {"type": "callback_invalid", "message"}
                       {"type": "booking", "pnr", "passengers", "flights", "status"}   a booking was found (PNR capture)
                       handoff_offer carries "reason": "upset" when the caller sounded upset (sentiment escalation)
+                      In a custom-agent call "ready" carries "agent" {name, business}, and "summary" carries
+                      "custom": true and the agent's after-call report; nothing reaches the console or Telegram.
+
+HTTP: GET /api/agents/samples (hand-written example agents), POST /api/agents {"description"} (generate one),
+GET /api/agents/{id}/preview?voice=&language= (the greeting as a WAV, for the card's "Hear it").
 
 The operations console (web/console.html) has its own socket, /ws/console: see ops/console.py.
 
@@ -40,11 +49,12 @@ from contextlib import asynccontextmanager
 
 import numpy as np
 import soundfile as sf
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from agent import caller_mode, fillers
+from agent import custom as custom_mod
 from agent import summary as summary_mod
 from agent.end_detection import is_goodbye
 from agent.llm import make_agent
@@ -90,10 +100,45 @@ def wav_bytes(audio: np.ndarray) -> bytes:
     return buf.getvalue()
 
 
-def _speak(text: str, speed: float = 1.0) -> list[tuple[str, bytes]]:
-    """Text -> [(sentence, wav)], one entry per sentence so Hindi and English get the right voice."""
+def _speak(text: str, speed: float = 1.0, voices: tuple[str, str] | None = None) -> list[tuple[str, bytes]]:
+    """Text -> [(sentence, wav)], one entry per sentence so Hindi and English get the right voice. voices: a custom
+    demo agent's (English, Hindi) pair."""
     splitter = SentenceSplitter()
-    return [(s, wav_bytes(tts.synthesize(s, speed=speed))) for s in splitter.feed(text + " ") + splitter.flush()]
+    return [(s, wav_bytes(tts.synthesize(s, speed=speed, voices=voices, airline=voices is None)))
+            for s in splitter.feed(text + " ") + splitter.flush()]
+
+
+# Custom demo agents' fixed lines (greetings, fillers, goodbyes) per voice and speed, made on first use and kept.
+_custom_clips: dict[tuple[str, str, float], list[tuple[str, bytes]]] = {}
+_custom_clips_lock = threading.Lock()
+
+
+def custom_speak(text: str, voice: str, speed: float = 1.0) -> list[tuple[str, bytes]]:
+    key = (voice, text, speed)
+    with _custom_clips_lock:
+        if key in _custom_clips:
+            return _custom_clips[key]
+    clips = _speak(text, speed, custom_mod.VOICES[voice])
+    with _custom_clips_lock:
+        if len(_custom_clips) > 400:
+            _custom_clips.clear()
+        _custom_clips[key] = clips
+    return clips
+
+
+def custom_cached(text: str, voice: str, speed: float = 1.0) -> list[tuple[str, bytes]] | None:
+    with _custom_clips_lock:
+        return _custom_clips.get((voice, text, speed))
+
+
+def prepare_custom_lines(voice: str, speed: float) -> None:
+    """Fillers and goodbyes for this voice, in the background after the greeting, so they're ready when needed."""
+    try:
+        for lines in (*custom_mod.FILLERS.values(), list(custom_mod.FAREWELL.values())):
+            for line in lines:
+                custom_speak(line, voice, speed)
+    except Exception as e:  # a missing filler is skipped, never fatal
+        log(f"[custom] preparing lines failed: {type(e).__name__}: {e}")
 
 
 def _cache_line(key: str, text: str) -> None:
@@ -185,6 +230,60 @@ def health():
                          "problem": _unavailable()})
 
 
+@app.get("/api/agents/samples")
+def agent_samples():
+    """The hand-written example agents for the "Build your own agent" chips (no LLM call)."""
+    return JSONResponse({"samples": [{"id": k, "label": p["label"], "description": p["description"],
+                                      "profile": custom_mod.public(p)}
+                                     for k, p in custom_mod.SAMPLES.items()]})
+
+
+@app.get("/api/agents/{agent_id}/preview")
+async def agent_preview(agent_id: str, voice: str = "female", language: str = "english"):
+    """The agent's greeting as one WAV, in the chosen voice and language (the card's "Hear it"). Uses the same
+    cache as the call, so a call started after a preview opens with no synthesis wait."""
+    profile = custom_mod.STORE.get(agent_id)
+    if profile is None or voice not in custom_mod.VOICES or language not in custom_mod.LANGUAGES:
+        return JSONResponse({"error": "Unknown agent, voice or language."}, 404)
+    if "greeting" not in _cache:
+        return JSONResponse({"error": "The voices are still loading. Try again in a minute."}, 503)
+    clips = await asyncio.to_thread(custom_speak, custom_mod.greeting(profile, voice, language), voice)
+    pause = np.zeros(int(CONFIG.tts_rate * 0.15), dtype=np.float32)
+    parts = []
+    for _, wav in clips:
+        audio, _rate = sf.read(io.BytesIO(wav), dtype="float32")
+        parts += [audio, pause]
+    return Response(wav_bytes(np.concatenate(parts) if parts else pause), media_type="audio/wav",
+                    headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.post("/api/agents")
+def create_agent(body: dict, request: Request):
+    """Generate a custom demo agent from a description (one LLM call). Sync: FastAPI runs it in a worker thread."""
+    description = " ".join(str(body.get("description") or "").split())
+    if len(description) < 15:
+        return JSONResponse({"error": "Describe the business and what the agent should do in a sentence or two."}, 400)
+    if len(description) > 800:
+        return JSONResponse({"error": "Please keep the description under 800 characters."}, 400)
+    if hidden := custom_mod.hidden_match(description):  # a hand-written agent not shown as a chip: no LLM call
+        log(f"[custom] routed to hidden agent {hidden}")
+        return JSONResponse({"id": hidden, "profile": custom_mod.public(custom_mod.HIDDEN_SAMPLES[hidden])})
+    if not CONFIG.api_key():
+        return JSONResponse({"error": "The language model isn't configured on this server."}, 503)
+    ip = request.headers.get("x-forwarded-for", "").split(",")[0].strip() or (request.client.host if request.client else "?")
+    if not custom_mod.LIMIT.allow(ip):
+        return JSONResponse({"error": "That's a lot of new agents. Try one of the examples, or come back in a while."}, 429)
+    try:
+        out = custom_mod.generate(description)
+    except Exception as e:
+        log(f"[custom] generation failed: {type(e).__name__}: {e}")
+        return JSONResponse({"error": "The model is busy right now. Please try again in a minute, or pick an example."}, 503)
+    log(f"[custom] {'refused' if out.get('refused') else 'created ' + out['id'] + ': ' + out['profile']['business']}")
+    if not out.get("refused"):
+        out = {**out, "profile": custom_mod.public(out["profile"])}
+    return JSONResponse(out)
+
+
 class Call:
     """One browser call: session memory, agent, and the socket it talks to."""
 
@@ -203,6 +302,9 @@ class Call:
         self.fillers = fillers.Picker()  # cycles the filler lines so the caller doesn't hear the same one twice
         self.shown_pnrs: set[str] = set()  # bookings already shown on the caller's page
         self.escalation_sent = False
+        self.custom: dict | None = None  # a custom demo agent's profile (agent/custom.py); None for AirGenie
+        self.voice = "female"
+        self.custom_fillers = 0
 
     @property
     def transfer(self) -> "console_mod.Transfer | None":
@@ -227,6 +329,45 @@ class Call:
             log(f"[{self.session.call_id}] LLM warm-up {r['model']}: {r['ms']} ms{' ' + r['error'] if r['error'] else ''}")
         threading.Thread(target=run, daemon=True).start()
 
+    @property
+    def speed(self) -> float:
+        return caller_mode.ELDERLY_SPEED if self.session.elderly else 1.0
+
+    async def start_custom(self, data: dict) -> bool:
+        """Open a custom demo agent's call: its prompt, voice and greeting. False if the agent id is unknown."""
+        profile = custom_mod.STORE.get(data.get("agent"))
+        if profile is None:
+            await self.send("unavailable", message="This demo agent has expired. Create it again below and start a new call.")
+            return False
+        self.custom = profile
+        self.voice = data.get("voice") if data.get("voice") in custom_mod.VOICES else "female"
+        language = data.get("language") if data.get("language") in custom_mod.LANGUAGES else "english"
+        self.agent = custom_mod.make_agent(profile, self.voice, "hindi" if language == "hindi" else "hinglish")
+        self.session.mode = "custom"
+        text = custom_mod.greeting(profile, self.voice, language)
+        log(f"[{self.session.call_id}] custom agent: {profile['business']} ({self.voice} voice)")
+        await self.send("ready", call_id=self.session.call_id, summaries=None,
+                        agent={"name": custom_mod.name(profile, self.voice), "business": profile["business"]})
+        self.warm_llm()
+        await self.send("delta", text=text)
+        await self.send("status", state="speaking")
+        await self.play(await asyncio.to_thread(custom_speak, text, self.voice, self.speed))
+        await self.send("turn_done", timings=None, tools=[], model=None)
+        await self.send("status", state="idle")
+        threading.Thread(target=prepare_custom_lines, args=(self.voice, self.speed), daemon=True).start()
+        return True
+
+    def custom_filler(self, lang: str) -> list[tuple[str, bytes]] | None:
+        lines = custom_mod.FILLERS["hinglish" if lang == "hinglish" else "english"]
+        line = lines[self.custom_fillers % len(lines)]
+        self.custom_fillers += 1
+        return custom_cached(line, self.voice, self.speed)
+
+    def synth(self, sentence: str) -> bytes:
+        if self.custom:
+            return wav_bytes(tts.synthesize(sentence, speed=self.speed, voices=custom_mod.VOICES[self.voice], airline=False))
+        return wav_bytes(tts.synthesize(sentence, speed=self.speed))
+
     def clips(self, key: str) -> list[tuple[str, bytes]]:
         """A cached fixed line, at elderly-mode speed when that is on."""
         return (self.session.elderly and _cache.get(f"{key}:slow")) or _cache[key]
@@ -240,7 +381,9 @@ class Call:
         await self.track()
 
     async def track(self, last_caller: str = "") -> None:
-        """Re-route the call and show it on the console."""
+        """Re-route the call and show it on the console (AirGenie calls only)."""
+        if self.custom:
+            return
         self.department, self.route_why = departments.route_session(self.session)
         await _hub.update_call(self.session, self.department, self.route_why, last_caller)
 
@@ -285,8 +428,13 @@ class Call:
             return
         await self.send("transcript", text=text, language=lang)
         if is_goodbye(text):
-            await self.send("delta", text=farewell(lang))
-            await self.play(self.clips(f"farewell:{lang}"))
+            if self.custom:
+                line = custom_mod.FAREWELL["hinglish" if lang == "hinglish" else "english"]
+                await self.send("delta", text=line)
+                await self.play(await asyncio.to_thread(custom_speak, line, self.voice, self.speed))
+            else:
+                await self.send("delta", text=farewell(lang))
+                await self.play(self.clips(f"farewell:{lang}"))
             await self.finish("goodbye")
             return
         if len(self.session.turns) >= MAX_TURNS:
@@ -306,7 +454,7 @@ class Call:
         def llm_worker():
             try:
                 splitter = SentenceSplitter()
-                for piece in run_turn(self.session, self.agent, text):
+                for piece in (custom_mod.run_turn if self.custom else run_turn)(self.session, self.agent, text):
                     first_text.set()
                     put("delta", piece)
                     for s in splitter.feed(piece):
@@ -326,9 +474,9 @@ class Call:
                 if not first_text.wait(wait):
                     put("filler", lang)
                 while (s := sentences.get()) is not None:
-                    # read per sentence: "please speak slowly" turns elderly mode on before the reply is spoken
-                    speed = caller_mode.ELDERLY_SPEED if self.session.elderly else 1.0
-                    put("audio", s, wav_bytes(tts.synthesize(s, speed=speed)))
+                    # self.synth reads the speed per sentence: "please speak slowly" turns elderly mode on before
+                    # the reply is spoken
+                    put("audio", s, self.synth(s))
             except Exception as e:
                 put("tts_error", f"speech synthesis failed: {type(e).__name__}: {e}")
             finally:
@@ -343,11 +491,17 @@ class Call:
             if kind == "delta":
                 await self.send("delta", text=rest[0])
             elif kind in ("audio", "filler"):
+                filler_clips = None
+                if kind == "filler":
+                    filler_clips = (self.custom_filler(rest[0]) if self.custom
+                                    else self.clips(self.fillers.next(text, rest[0])))
+                    if not filler_clips:
+                        continue  # a custom voice's fillers aren't made yet: stay quiet rather than wait
                 if first_audio_ms is None:
                     first_audio_ms = round((time.perf_counter() - t_input) * 1000)
                     await self.send("status", state="speaking")
                 if kind == "filler":
-                    await self.play(self.clips(self.fillers.next(text, rest[0])), filler=True)
+                    await self.play(filler_clips, filler=True)
                 else:
                     spoken.append((rest[0], rest[1]))
                     await self.play([(rest[0], rest[1])])
@@ -373,10 +527,11 @@ class Call:
             tools=[c["name"] for c in (record or {}).get("tool_calls", [])], model=(record or {}).get("model"))
         if self.session.elderly and not was_elderly:
             await self.send("elderly", on=True, auto=True)
-        await self.show_bookings(record)
-        await self.track(text)
-        await self.maybe_escalate()
-        await self.maybe_offer_handoff(text, (record or {}).get("assistant_text", ""))
+        if not self.custom:  # booking cards, console, escalation and handover are AirGenie's
+            await self.show_bookings(record)
+            await self.track(text)
+            await self.maybe_escalate()
+            await self.maybe_offer_handoff(text, (record or {}).get("assistant_text", ""))
         await self.send("status", state="idle")
 
     async def show_bookings(self, record: dict | None) -> None:
@@ -610,6 +765,9 @@ class Call:
             await self.send("status", state="ended")  # or the page stays on "Writing the call summary"
             return
         await self.send("status", state="summarising")
+        if self.custom:
+            await self.finish_custom(reason)
+            return
         summary = await asyncio.to_thread(end_call, self.session, reason)
         _add_handoff(summary, self)
         _summary_ticket(summary, self)
@@ -617,6 +775,19 @@ class Call:
         log(f"[{self.session.call_id}] ended ({reason}): summary={'yes' if summary else 'no'} "
             f"sent={(sent or {}).get('sent')} {(sent or {}).get('error') or ''}")
         await self.send("summary", summary=summary, notify=sent)
+        await self.send("status", state="ended")
+
+
+    async def finish_custom(self, reason: str) -> None:
+        """A custom demo agent's after-call report, shown on the page only (no console, Telegram or tickets)."""
+        try:
+            report = await asyncio.to_thread(custom_mod.report, self.session, self.custom)
+        except Exception as e:
+            log(f"[{self.session.call_id}] custom report failed: {type(e).__name__}: {e}")
+            report = None
+        log(f"[{self.session.call_id}] custom call ended ({reason}): report={'yes' if report else 'no'}")
+        await self.send("summary", summary=report and {**report, "fields": [f["name"] for f in self.custom["report_fields"]]},
+                        notify=None, custom=True, business=self.custom["business"])
         await self.send("status", state="ended")
 
 
@@ -659,7 +830,7 @@ def booking_card(out: dict) -> dict:
 async def _finish_in_background(call: "Call") -> None:
     """Socket closed without a hang-up: still save the summary and send it on."""
     await _hub.end_call(call.session.call_id)
-    if call.ended or not call.session.turns:
+    if call.ended or not call.session.turns or call.custom:  # custom demo calls: the page is gone, skip the report
         return
     call.ended = True
     summary = await asyncio.to_thread(end_call, call.session, "browser closed")
@@ -706,7 +877,10 @@ async def ws_call(ws: WebSocket):
             if not isinstance(data, dict):  # one bad frame shouldn't drop the call
                 continue
             kind = data.get("type")
-            if kind == "start":
+            if kind == "start" and data.get("agent"):
+                call.session.elderly = bool(data.get("elderly"))
+                await call.start_custom(data)
+            elif kind == "start":
                 call.session.elderly = bool(data.get("elderly"))
                 await call.send("ready", call_id=call.session.call_id, summaries=notify.channel())
                 call.warm_llm()  # in the background, while the greeting plays

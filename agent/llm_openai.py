@@ -118,6 +118,14 @@ class OpenAICompatAgent:
         self.effort = effort or CONFIG.live_effort
         self.last_turn = TurnResult()
         self.fallback_log: list[dict] = []
+        # Overridable per call (custom demo agents, agent/custom.py): system prompt, tools ([] = none), apology line.
+        self.system: str | None = None
+        self.tools: list | None = None
+        self.apology = error_line
+
+    def _request_extras(self) -> dict:
+        tools = OPENAI_TOOLS if self.tools is None else self.tools
+        return {"tools": tools, "tool_choice": "auto"} if tools else {}
 
     def _stream(self, session: CallSession):
         """Open a stream on the first model in the chain that accepts the request."""
@@ -153,9 +161,8 @@ class OpenAICompatAgent:
                 client = client.with_options(timeout=httpx.Timeout(WARM_TIMEOUT_S, connect=CONNECT_TIMEOUT_S))
             client.chat.completions.create(
                 model=model,
-                messages=[{"role": "system", "content": system_prompt()}, {"role": "user", "content": "Hello."}],
-                tools=OPENAI_TOOLS,
-                tool_choice="auto",
+                messages=[{"role": "system", "content": self.system or system_prompt()}, {"role": "user", "content": "Hello."}],
+                **self._request_extras(),
                 reasoning_effort=self.effort,
                 max_completion_tokens=WARM_MAX_TOKENS,
             )
@@ -172,9 +179,8 @@ class OpenAICompatAgent:
             client = client.with_options(timeout=httpx.Timeout(read_timeout_s, connect=CONNECT_TIMEOUT_S))
         return client.chat.completions.create(
             model=model,
-            messages=[{"role": "system", "content": system_prompt()}, *session.api_messages],
-            tools=OPENAI_TOOLS,
-            tool_choice="auto",
+            messages=[{"role": "system", "content": self.system or system_prompt()}, *session.api_messages],
+            **self._request_extras(),
             reasoning_effort=self.effort,
             max_completion_tokens=CONFIG.live_max_tokens,
             stream=True,
@@ -216,7 +222,7 @@ class OpenAICompatAgent:
             except openai.APIError as e:
                 _add_usage(usage_total, round_usage)
                 result.stop_reason = f"error:{type(e).__name__}"
-                line = (" " if result.text and not result.text.endswith((" ", "\n")) else "") + error_line(session.language)
+                line = (" " if result.text and not result.text.endswith((" ", "\n")) else "") + self.apology(session.language)
                 result.text += line
                 yield line
                 session.add_message({"role": "assistant", "content": (text + line).strip()})
@@ -263,7 +269,7 @@ class OpenAICompatAgent:
 
         if not result.text.strip():
             # Nothing to say (tool rounds used up, or an empty answer): the caller would hear silence.
-            line = error_line(session.language)
+            line = self.apology(session.language)
             result.text = line
             yield line
             session.add_message({"role": "assistant", "content": line})

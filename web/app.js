@@ -16,6 +16,9 @@
     elderly: $("elderly"), repeat: $("repeat"), callbackInstead: $("callback-instead"),
     callback: $("callback"), callbackTeam: $("callback-team"), callbackPhone: $("callback-phone"),
     callbackWhen: $("callback-when"), callbackNo: $("callback-no"),
+    console: $("try"), agentBanner: $("console-agent"), agentName: $("console-agent-name"),
+    agentBack: $("console-agent-back"), customTickets: $("custom-tickets"), customTicketsList: $("custom-tickets-list"),
+    report: $("summary-report"), want: $("summary-want"), wantButton: $("want"), wantPanel: $("want-panel"),
   };
 
   const SIGNS = {
@@ -54,6 +57,9 @@
   // Between sending a turn and its transcript coming back, anything that arrives still belongs to the previous turn
   // (the caller talked over it): its text stays in its own row and its timings aren't pinned to the new turn.
   let awaitingTranscript = false;
+  // A custom demo agent from "Build your own agent" (builder.js): {id, voice, language, name, business, tryLines}.
+  // null means the call is with AirGenie.
+  let custom = null;
 
   /* ---------------- UI helpers ---------------- */
   function icon(name) { return `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`; }
@@ -67,7 +73,11 @@
     if (hands.on && state === "idle") state = hands.muted ? "muted" : "listening";
     if (hands.loading && state === "idle") state = "preparing";   // not push-to-talk while the VAD downloads
     const sign = hands.on && state === "speaking" ? (hands.muted ? "speaking_muted" : "speaking_hands") : state;
-    const [hi, en, glyph] = SIGNS[sign] || SIGNS.idle;
+    let [hi, en, glyph] = SIGNS[sign] || SIGNS.idle;
+    if (custom) {
+      en = en.replace("AirGenie", custom.name || "The agent");
+      hi = hi.replace("एयरजीनी बोल रही है", custom.voice === "male" ? "एजेंट बोल रहा है" : "एजेंट बोल रही है");
+    }
     els.signal.dataset.state = SIGN_CLASS[sign] || "offline";
     els.signalHi.textContent = hi; els.signalEn.textContent = en;
     els.signal.querySelector("use").setAttribute("href", `#i-${glyph}`);
@@ -130,8 +140,9 @@
       : kind === "error" ? ['<span lang="hi">सूचना</span>', "Notice"]
       : kind === "info" ? ['<span lang="hi">सूचना</span>', "Support"]
       : kind === "booking" ? ['<span lang="hi">बुकिंग मिली</span>', "Booking found"]
-      : ['<span lang="hi">एयरजीनी</span>', "AirGenie"];
-    li.innerHTML = `<p class="turn__who">${who[0]}<span>${who[1]}</span></p><div class="turn__body"><p class="turn__text"></p></div>`;
+      : custom ? ['<span lang="hi">एजेंट</span>', ""] : ['<span lang="hi">एयरजीनी</span>', "AirGenie"];
+    li.innerHTML = `<p class="turn__who">${who[0]}<span></span></p><div class="turn__body"><p class="turn__text"></p></div>`;
+    li.querySelector(".turn__who span:last-child").textContent = who[1] || (custom && custom.name) || "Agent";
     li.querySelector(".turn__text").textContent = text || "";
     els.turns.appendChild(li);
     scrollTurns();
@@ -304,9 +315,12 @@
   // playing, speech must be confident and last half a second before it counts (barge-in), so the voice leaking
   // from laptop speakers past echo cancellation doesn't interrupt itself. Elderly mode waits longer in pauses.
   const VAD_BASE = "/vendor/vad/";
-  const LISTEN = { positiveSpeechThreshold: 0.5, negativeSpeechThreshold: 0.35, minSpeechMs: 300 };
+  // negativeSpeechThreshold 0.3: a soft word ending still counts as speech rather than starting the pause.
+  const LISTEN = { positiveSpeechThreshold: 0.5, negativeSpeechThreshold: 0.3, minSpeechMs: 300 };
   const OVER_PLAYBACK = { positiveSpeechThreshold: 0.85, negativeSpeechThreshold: 0.65, minSpeechMs: 500 };
-  const PAUSE_MS = 800, ELDERLY_PAUSE_MS = 1300;
+  // How long a silence ends the caller's turn. 800 ms cut callers off mid-sentence (2026-12-12: a pause to think or
+  // to recall a PNR was taken as the end), so 1.3 s; elderly callers pause longer still.
+  const PAUSE_MS = 1300, ELDERLY_PAUSE_MS = 2000;
   const hands = (() => {
     let vad = null, loading = null, failed = false, active = false, muted = false, applied = "";
     let chain = Promise.resolve();   // start/pause are async; run them in order
@@ -382,7 +396,9 @@
     sock.binaryType = "arraybuffer";
     sock.onopen = () => {
       if (pendingText) dropAudio = true;   // started from a sample question: skip the spoken greeting
-      sock.send(JSON.stringify({ type: "start", elderly }));
+      sock.send(JSON.stringify(custom
+        ? { type: "start", elderly, agent: custom.id, voice: custom.voice, language: custom.language }
+        : { type: "start", elderly }));
     };
     sock.onmessage = (e) => (typeof e.data === "string" ? onMessage(JSON.parse(e.data)) : onAudio(e.data));
     sock.onclose = () => {
@@ -456,7 +472,7 @@
         serverState = "unavailable"; pendingText = null; notice(m.message);
         break;
       case "summary":
-        showSummary(m.summary, m.notify);
+        showSummary(m.summary, m.notify, m.custom);
         break;
       case "booking":
         showBooking(m);
@@ -560,8 +576,34 @@
     render();
   }
 
-  function showSummary(summary, wa) {
+  function showReport(summary) {
+    const items = (summary && summary.items) || [];
+    els.report.replaceChildren();
+    items.forEach((it) => {
+      const row = document.createElement("div");
+      const dt = document.createElement("dt"), dd = document.createElement("dd");
+      dt.textContent = it.field; dd.textContent = it.value;
+      row.append(dt, dd); els.report.appendChild(row);
+    });
+    if (summary && summary.next_step) {
+      const row = document.createElement("div"), dt = document.createElement("dt"), dd = document.createElement("dd");
+      dt.textContent = "Next step"; dd.textContent = summary.next_step; row.append(dt, dd); els.report.appendChild(row);
+    }
+    els.report.hidden = !els.report.children.length;
+  }
+
+  function showSummary(summary, wa, isCustom) {
     els.summary.hidden = false;
+    els.report.hidden = true; els.want.hidden = !isCustom;
+    els.wantPanel.hidden = true; els.wantButton.setAttribute("aria-expanded", "false");
+    if (isCustom) {
+      els.waStatus.textContent = ""; els.waBody.hidden = true;
+      els.summaryNarrative.textContent = summary ? summary.narrative_summary
+        : "The call ended before anything was said, so there is no report.";
+      if (summary) showReport(summary);
+      els.summary.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      return;
+    }
     if (!summary) {
       els.summaryNarrative.textContent = "The call ended before any question was asked, so there is nothing to summarise.";
       els.waStatus.textContent = ""; els.waBody.hidden = true;
@@ -645,7 +687,7 @@
     stopLive(); handoffState = null; hasReply = false; callbackOpen = false; hands.reset();
     player.stop();
     els.turns.querySelectorAll(".turn").forEach((t) => t.remove());
-    els.empty.hidden = false; els.summary.hidden = true;
+    els.empty.hidden = false; els.summary.hidden = true; els.report.hidden = true; els.want.hidden = true;
     serverState = "offline"; ready = false; currentAgent = null; dropAudio = false; lastTyped = null;
     awaitingTranscript = false;
   }
@@ -669,6 +711,7 @@
   els.form.addEventListener("submit", (e) => { e.preventDefault(); const t = els.input.value; els.input.value = ""; player.resume(); sendText(t); });
   document.querySelectorAll("[data-q]").forEach((b) => b.addEventListener("click", () => {
     player.resume();
+    if (custom) leaveCustom();   // AirGenie's sample questions go to AirGenie
     if (b.classList.contains("tt__ask")) document.getElementById("try").scrollIntoView({ behavior: "smooth", block: "start" });
     sendText(b.dataset.q);
   }));
@@ -699,5 +742,54 @@
   if (document.readyState === "complete") whenIdle(prefetchVad, { timeout: 4000 });
   else window.addEventListener("load", () => whenIdle(prefetchVad, { timeout: 4000 }));
 
+  /* ---------------- custom demo agents (builder.js) ---------------- */
+  function hangUpQuietly() {
+    if (ws) { const s = ws; ws = null; s.onclose = null; s.onmessage = null; s.close(); }
+    resetCall();
+  }
+
+  function applyMode() {
+    els.console.dataset.mode = custom ? "custom" : "airgenie";
+    els.agentBanner.hidden = !custom;
+    els.customTickets.hidden = !custom;
+    if (custom) {
+      els.agentName.textContent = `${custom.name} · ${custom.business}`;
+      els.customTicketsList.replaceChildren(...(custom.tryLines || []).map((q) => {
+        const li = document.createElement("li"), b = document.createElement("button");
+        b.type = "button"; b.className = "ticket"; b.textContent = q;
+        b.addEventListener("click", () => { player.resume(); sendText(q); });
+        li.appendChild(b); return li;
+      }));
+    }
+    els.input.placeholder = custom ? "Type a message to the agent" : "Meri flight late hai, mujhe kya milega?";
+    const help = $("talk-help");
+    help.dataset.text = help.dataset.text || help.textContent;
+    help.textContent = custom ? help.dataset.text.replace("AirGenie", custom.name) : help.dataset.text;
+  }
+
+  function leaveCustom() {
+    custom = null; hangUpQuietly(); applyMode(); render();
+  }
+
+  els.agentBack.addEventListener("click", leaveCustom);
+  els.wantButton.addEventListener("click", () => {
+    const open = els.wantPanel.hidden;
+    els.wantPanel.hidden = !open; els.wantButton.setAttribute("aria-expanded", String(open));
+  });
+
+  window.AirGenieCall = {
+    /** Call a custom demo agent in the call panel above, hanging up any call in progress. */
+    startCustom(agent) {
+      player.resume();
+      hangUpQuietly();
+      custom = agent;
+      applyMode();
+      els.console.scrollIntoView({ behavior: "smooth", block: "start" });
+      connect();
+    },
+    leaveCustom,
+  };
+
+  applyMode();
   render();
 })();

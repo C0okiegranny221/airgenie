@@ -425,3 +425,67 @@ svg { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 2
   .plates__item { grid-template-columns: 1fr; }
   .plates__item dd { text-align: left; white-space: normal; }
 }
+
+/* ---------- build your own agent (builder.js) ---------- */
+.build { padding: var(--space-8) clamp(var(--space-4), 5vw, var(--space-8)); max-width: 1440px; margin: 0 auto; display: grid; gap: var(--space-6); }
+.build .section-head { margin-bottom: 0; }
+.build__ask { display: grid; gap: var(--space-2); max-width: 70rem; }
+.build__bar { display: flex; align-items: stretch; border: var(--rule) solid var(--ink); border-radius: var(--radius); overflow: hidden; background: var(--paper); box-shadow: var(--lift); }
+.build__bar:focus-within { box-shadow: 0 0 0 4px var(--yellow), var(--lift); }
+.build__input { flex: 1; min-width: 0; min-height: 4.5rem; border: 0; padding: .9rem 1rem; font: inherit; font-size: 1.05rem; line-height: 1.45; resize: vertical; background: transparent; }
+.build__input::placeholder { color: #6E6E6E; }
+.build__input:focus { outline: none; }
+.build__send { display: grid; place-items: center; width: 4rem; border: 0; border-left: var(--rule) solid var(--ink); background: var(--yellow); font-size: 1.6rem; }
+.build__send:hover { background: var(--yellow-deep); }
+.build__send:disabled { background: #EEE; cursor: progress; }
+.build__status { min-height: 1.5em; font-weight: 600; }
+.build__status[data-kind="error"] { color: var(--live-deep); }
+.build__status[data-kind="ok"] { color: var(--go-deep); }
+.build__status[data-kind="busy"] { color: var(--ink-soft); }
+.build__samples { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); gap: var(--space-3); }
+
+.agent { border: var(--rule) solid var(--ink); border-radius: var(--radius); background: var(--paper); padding: clamp(var(--space-4), 3vw, var(--space-6)); display: grid; gap: var(--space-5); box-shadow: var(--lift); animation: flipdown .5s var(--ease-out) both; }
+.agent__head { display: grid; gap: var(--space-2); }
+.agent__tags { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.agent__business { font-size: clamp(1.6rem, 3vw, 2.2rem); font-weight: 800; font-stretch: 112%; line-height: 1.1; }
+.agent__summary { font-size: 1.1rem; max-width: 70ch; }
+.agent__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: var(--space-5); }
+.agent__label { display: block; font-size: .75rem; font-weight: 800; font-stretch: 118%; text-transform: uppercase; letter-spacing: .06em; color: var(--go-deep); margin-bottom: var(--space-2); }
+.agent__list { display: grid; gap: var(--space-1); font-size: .98rem; }
+.agent__list li { padding-left: 1em; position: relative; }
+.agent__list li::before { content: ""; position: absolute; left: 0; top: .62em; width: .45em; height: 2px; background: var(--ink); }
+.agent__facts { border-top: 2px solid var(--ink); padding-top: var(--space-3); }
+.agent__facts summary { cursor: pointer; font-weight: 700; }
+.agent__facts .agent__list { margin-top: var(--space-3); }
+.agent__greeting { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-4); padding: var(--space-3) var(--space-4); background: var(--yellow); border-radius: 8px; border-left: 6px solid var(--ink); max-width: 80ch; }
+.agent__greeting-text { flex: 1 1 24rem; font-size: 1.1rem; font-weight: 600; }
+.agent__hear { display: inline-flex; align-items: center; gap: .45em; padding: .5rem .9rem; border: 2px solid var(--ink); border-radius: 999px; background: var(--paper); font-weight: 750; white-space: nowrap; }
+.agent__hear svg { font-size: 1.25rem; }
+.agent__hear:hover { background: var(--ink); color: var(--yellow); }
+.agent__hear[data-state="loading"] { cursor: progress; opacity: .75; }
+.agent__hear[data-state="playing"] { background: var(--ink); color: var(--yellow); }
+.agent__hear[data-state="playing"] svg { animation: pulse 1.6s var(--ease-out) infinite; }
+.agent__controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-5); }
+.agent__choice .agent__label { margin-bottom: var(--space-1); }
+.seg { display: inline-flex; border: 2px solid var(--ink); border-radius: 8px; overflow: hidden; }
+.seg__opt { border: 0; padding: .55rem .9rem; background: var(--paper); font-weight: 650; }
+.seg__opt + .seg__opt { border-left: 2px solid var(--ink); }
+.seg__opt[aria-checked="true"] { background: var(--ink); color: var(--yellow); }
+.agent__start { margin-left: auto; }
+
+/* the call panel in a custom-agent call */
+.console__agent { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); padding: var(--space-3) var(--space-4); border: 3px solid var(--ink); border-radius: var(--radius); background: var(--yellow); }
+.console__agent-kicker { display: block; font-size: .72rem; font-weight: 800; font-stretch: 118%; text-transform: uppercase; letter-spacing: .06em; color: var(--on-yellow-soft); }
+.console__agent b { font-size: 1.1rem; }
+.console__agent-back { border: 0; background: none; padding: 0; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
+.console[data-mode="custom"] .tickets--airline, .console[data-mode="custom"] .console__help--person { display: none; }
+.summary__report { display: grid; gap: var(--space-2); width: 100%; max-width: 70ch; background: var(--paper); border: 2px solid var(--ink); border-radius: 8px; padding: var(--space-4); }
+.summary__report div { display: grid; grid-template-columns: minmax(8rem, 13rem) 1fr; gap: var(--space-3); }
+.summary__report dt { font-weight: 750; }
+.summary__report dd { margin: 0; }
+@media (max-width: 560px) { .summary__report div { grid-template-columns: 1fr; gap: 0; } .agent__start { margin-left: 0; } }
+.summary__want { display: grid; gap: var(--space-3); justify-items: start; }
+.want { background: var(--paper); border: 2px solid var(--ink); border-radius: 8px; padding: var(--space-4); max-width: 70ch; display: grid; gap: var(--space-3); }
+.want__title { font-weight: 800; }
+.want__list { display: grid; gap: var(--space-2); }
+.want__note { font-size: .92rem; color: var(--ink-soft); }
