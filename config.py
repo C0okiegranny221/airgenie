@@ -73,7 +73,9 @@ class Config:
     provider: str = _env("PROVIDER", "gemini")
     model: str = _env("MODEL", "")
     live_effort: str = _env("LIVE_EFFORT", "low")
-    offline_effort: str = _env("OFFLINE_EFFORT", "high")
+    # The end-of-call summary. "high" took 78 s on Flash-Lite for a 2-turn call (2026-12-13; one call timed out at
+    # 90 s and got none), "low" 2.8 s with the same fields; the figure check still runs on it.
+    offline_effort: str = _env("OFFLINE_EFFORT", "low")
     live_max_tokens: int = 16000  # includes the model's thinking tokens
 
     def __post_init__(self):

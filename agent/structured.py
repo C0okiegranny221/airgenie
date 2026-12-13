@@ -16,7 +16,9 @@ class Parsed:
 
 
 def parse(system: str, user: str, schema: type[BaseModel], effort: str, max_tokens: int = 16000,
-          provider: str | None = None, model: str | None = None) -> Parsed:
+          provider: str | None = None, model: str | None = None, timeout_s: float | None = None) -> Parsed:
+    """timeout_s: read timeout per model (default 90 s at high effort, 30 s otherwise), after which the next model
+    in the fallback chain is tried."""
     provider = provider or CONFIG.provider
     model = model or (CONFIG.model if provider == CONFIG.provider else PROVIDERS[provider]["model"])
     if PROVIDERS[provider]["kind"] == "anthropic":
@@ -31,7 +33,7 @@ def parse(system: str, user: str, schema: type[BaseModel], effort: str, max_toke
     from agent.llm_openai import TRANSIENT, make_client, model_chain
 
     # Not streamed, and run at high effort: it legitimately takes longer than a live turn's stall limit.
-    client, last_error = make_client(provider, read_timeout_s=90.0), None
+    client, last_error = make_client(provider, read_timeout_s=timeout_s or (90.0 if effort == "high" else 30.0)), None
     for m in model_chain(provider, model):
         try:
             r = client.chat.completions.parse(

@@ -100,6 +100,15 @@ so the filler topics). Agents tick the extra languages they speak ("I speak" men
   (`PAUSE_MS` 1.3 s, elderly 2 s; 0.8 s cut callers off mid-sentence). While
   AirGenie's audio plays, stricter thresholds apply and confident speech stops playback (barge-in). If the VAD can't
   load, the page falls back to push-to-talk. The talk button is a mic on/off switch in hands-free mode.
+- "Send now" (`#send-now`, or the space bar in hands-free mode) sends the caller's turn by hand when room noise keeps
+  the VAD from hearing a pause: the page keeps the last 30 s of VAD frames (`onFrameProcessed`), sends from where
+  speech started (else the last 10 s, never AirGenie's own voice), then pauses and restarts the VAD to drop its own
+  unfinished segment. A turn whose "speech" runs past 20 s with no pause (room chatter) is cut and sent
+  automatically (`MAX_TURN_S`); a hand-sent or cut turn sends at most its last 25 s, and the server keeps the last
+  `MAX_AUDIO_S` (30 s) of anything longer. The server logs every turn it receives ("audio in: …", including dropped
+  ones) and the browser at call open. Browser test rig: headless Chrome with
+  `--use-file-for-fake-audio-capture` needs `--disable-features=AudioServiceSandbox --no-sandbox`, or the fake mic is
+  silent.
 - Each turn runs `llm_worker` and `tts_worker` threads joined by queues. If no text arrives about 1.2 s after the
   end of speech, a cached "one moment" filler plays: `agent/fillers.py` picks a
   topic set (booking, refunds, baggage, changes, assistance, general) by keyword and cycles its lines per call.
@@ -174,7 +183,8 @@ so the filler topics). Agents tick the extra languages they speak ("I speak" men
   Devanagari only (tested). "Hear it" on the card plays `GET /api/agents/{id}/preview?voice=&language=`, built from
   the same per-voice clip cache the call uses, so a call started after a preview greets with no wait.
 
-**Summaries and notifications.** `agent/summary.generate` runs at hang-up, checks that every quoted figure appears
+**Summaries and notifications.** `agent/summary.generate` runs at hang-up (low reasoning effort,
+`OFFLINE_EFFORT`: "high" took 78 s on Flash-Lite and sometimes timed out), checks that every quoted figure appears
 in what was said or returned by a tool, and saves `summary.json`/`summary.md`. `notify.send_summary` sends to
 Telegram if it is configured, otherwise to WhatsApp (Twilio sandbox, capped by `WHATSAPP_MAX_SENDS`). Message text
 for all channels is built in `notify/text.py`.

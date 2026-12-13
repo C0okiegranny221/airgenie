@@ -490,18 +490,29 @@ class Call:
 
     async def utterance(self, data: bytes) -> None:
         audio = np.frombuffer(data[: len(data) - len(data) % 2], dtype="<i2").astype(np.float32) / 32768.0
-        audio = audio[: MAX_AUDIO_S * CONFIG.mic_rate]
+        heard_s = len(audio) / CONFIG.mic_rate
+        # Keep the end of an over-long turn: in a noisy room it starts on room sound and the question comes last.
+        audio = audio[-MAX_AUDIO_S * CONFIG.mic_rate:]
         t_input = time.perf_counter()
         await self.send("status", state="transcribing")
+        speech = {"s": None}
 
         def transcribe():
             with LOCK:
-                if speech_seconds(audio, CONFIG.mic_rate) < MIN_SPEECH_S:
+                speech["s"] = speech_seconds(audio, CONFIG.mic_rate)
+                if speech["s"] < MIN_SPEECH_S:
                     return ""
             return stt.transcribe(audio, language=self.session.language)
 
         text = await asyncio.to_thread(transcribe)
         stt_ms = round((time.perf_counter() - t_input) * 1000)
+        # Every caller turn is logged, including dropped ones, so audio problems at a venue can be traced.
+        outcome = (f"{len(text)} chars" if text else
+                   "dropped: no speech found" if speech["s"] is not None and speech["s"] < MIN_SPEECH_S else
+                   "dropped: transcribed as nothing")
+        log(f"[{self.session.call_id}] audio in: {heard_s:.1f} s"
+            + (f" (kept the last {MAX_AUDIO_S} s)" if heard_s > MAX_AUDIO_S else "")
+            + f", speech {speech['s'] or 0:.1f} s, {outcome}, {stt_ms} ms")
         if not text:
             await self.send("nospeech")
             await self.send("status", state="idle")
@@ -965,7 +976,10 @@ async def ws_call(ws: WebSocket):
     close_reason = "client closed"
     try:
         call = Call(ws)
-        log(f"[{call.session.call_id}] open from {ws.client.host if ws.client else '?'}")
+        ua = ws.headers.get("user-agent", "")
+        browser = next((b for b in ("Edg/", "Chrome/", "Firefox/", "Safari/") if b in ua), "?").rstrip("/")
+        log(f"[{call.session.call_id}] open from {ws.client.host if ws.client else '?'} ({browser}"
+            f"{', mobile' if 'Mobile' in ua else ''})")
         while True:
             msg = await ws.receive()
             if msg["type"] == "websocket.disconnect":

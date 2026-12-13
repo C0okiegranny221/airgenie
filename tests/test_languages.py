@@ -427,3 +427,28 @@ def test_male_mms_voice_speaks_of_itself_as_a_man():
         text = json.dumps([L.greeting, L.farewell, L.error, L.fillers, L.handoff], ensure_ascii=False)
         assert not [f for f in forms if f in text], lang
     assert "masculine forms for yourself, to match the male voice" in system_prompt()
+
+
+def test_long_turn_keeps_its_end_and_every_turn_is_logged(tmp_path, monkeypatch):
+    """A noisy-room turn starts on room sound; the caller's words come last, so the server keeps the end."""
+    import asyncio
+    import server
+    from agent.session import CallSession
+
+    monkeypatch.setattr("agent.session.CONFIG", NS(calls_dir=tmp_path))
+    rate = server.CONFIG.mic_rate
+    audio = np.zeros(40 * rate, dtype="<i2"); audio[-rate:] = 1000   # 40 s: noise, then the words in the last second
+    got, logs, sent, turns = [], [], [], []
+    monkeypatch.setattr(server, "speech_seconds", lambda a, r: 1.0 if a[-rate:].any() else 0.0)
+    monkeypatch.setattr(server.stt, "transcribe", lambda a, language=None: got.append(a) or "hola")
+    monkeypatch.setattr(server, "log", logs.append)
+
+    class FakeCall:
+        async def send(self, kind, **payload): sent.append(kind)
+        async def turn(self, text, t_input, stt_ms=None): turns.append(text)
+    c = FakeCall(); c.session = CallSession()
+    asyncio.run(server.Call.utterance(c, audio.tobytes()))
+    assert len(got[0]) == server.MAX_AUDIO_S * rate and got[0][-rate:].any() and turns == ["hola"]
+    assert "audio in: 40.0 s (kept the last 30 s), speech 1.0 s, 4 chars" in logs[-1]
+    asyncio.run(server.Call.utterance(c, np.zeros(2 * rate, dtype="<i2").tobytes()))
+    assert "dropped: no speech found" in logs[-1] and sent[-2:] == ["nospeech", "status"]

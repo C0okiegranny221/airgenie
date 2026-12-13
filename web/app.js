@@ -6,7 +6,7 @@
   const $ = (id) => document.getElementById(id);
   const els = {
     signal: $("signal"), signalHi: $("signal-hi"), signalEn: $("signal-en"),
-    talk: $("talk"), talkHi: $("talk-hi"), talkEn: $("talk-en"),
+    talk: $("talk"), talkHi: $("talk-hi"), talkEn: $("talk-en"), sendNow: $("send-now"),
     hangup: $("hangup"), form: $("type-form"), input: $("type-input"),
     turns: $("turns"), empty: $("turns-empty"),
     handoff: $("handoff"), handoffHi: $("handoff-hi"), handoffEn: $("handoff-en"),
@@ -117,6 +117,9 @@
     els.talk.setAttribute("aria-disabled", mode === "busy" ? "true" : "false");
     els.talkHi.textContent = label[0]; els.talkEn.textContent = label[1];
     els.talk.querySelector("use").setAttribute("href", `#i-${label[2]}`);
+    // "Send now" only while the hands-free mic is listening (and not while a turn is already on its way)
+    els.sendNow.hidden = !(hands.on && hands.listening && ["listening", "hearing", "speaking"].includes(state));
+    els.sendNow.dataset.hearing = String(state === "hearing");
     els.hangup.hidden = !ws || !ready || ["ended", "summarising", "dropped", "busy", "unavailable"].includes(state);
     if (handoffState === "ringing" && !playing && !ringer.on) ringer.start();
     if (handoffState !== "ringing" && ringer.on) ringer.stop();
@@ -335,9 +338,30 @@
   // How long a silence ends the caller's turn. 800 ms cut callers off mid-sentence (2026-12-12: a pause to think or
   // to recall a PNR was taken as the end), so 1.3 s; elderly callers pause longer still.
   const PAUSE_MS = 1300, ELDERLY_PAUSE_MS = 2000;
+  // "Send now": in a noisy room the VAD may never hear the pause that ends a turn, so the caller can send by hand.
+  // The page keeps its own copy of the last SEND_KEEP_S of mic frames (16 kHz, 32 ms each, from onFrameProcessed)
+  // and sends from where speech started (or the last few seconds), then resets the VAD's own unfinished turn.
+  // MAX_TURN_S: in a noisy room the VAD can hear "speech" without end (chatter is speech to it) and never send, so a
+  // turn is cut and sent automatically after this long. MAX_SEND_S: the most a turn sends, kept under the server's
+  // 30 s cap, taken from the end, where the caller's words are when the turn started on room noise.
+  const SEND_KEEP_S = 30, SEND_LOOKBACK_S = 10, FRAME_S = 512 / 16000, MAX_TURN_S = 20, MAX_SEND_S = 25;
   const hands = (() => {
     let vad = null, loading = null, failed = false, active = false, muted = false, applied = "";
     let chain = Promise.resolve();   // start/pause are async; run them in order
+    let frames = [], base = 0, seq = 0;        // frames[i] is frame number base + i
+    let speechSeq = -1, lastCut = 0, ignoreEndUntil = 0, wasPlaying = false, cutting = false;
+    let lastManual = false;   // the turn in flight was sent by hand (or cut by time): say so if it had no words
+    function onFrameProcessed(_probs, frame) {
+      frames.push(frame); seq++;
+      while (frames.length * FRAME_S > SEND_KEEP_S) { frames.shift(); base++; }
+      // Never-ending "speech" (room noise): send the turn anyway rather than wait forever.
+      if (speechSeq >= 0 && !cutting && !player.active() && (seq - speechSeq) * FRAME_S > MAX_TURN_S) {
+        cutting = true;
+        console.info(`AirGenie: speech went on for ${MAX_TURN_S} s without a pause (noisy room?); sending the turn now`);
+        setTimeout(() => { cutting = false; send_(true); }, 0);
+      }
+    }
+    function onSpeechStart() { speechSeq = Math.max(0, seq - 10); }   // ~0.3 s before, like preSpeechPadMs
     const settings = () => ({ ...(player.active() ? OVER_PLAYBACK : LISTEN), redemptionMs: elderly ? ELDERLY_PAUSE_MS : PAUSE_MS });
     const callOpen = () => !!ws && ready && !["ended", "summarising", "dropped", "busy", "unavailable", "offline"].includes(serverState);
     const wanted = () => !!vad && !muted && callOpen() && !["requesting", "ringing", "live"].includes(handoffState);
@@ -347,19 +371,50 @@
       localState = "hearing"; render();
     }
     function onSpeechEnd(audio) {
+      speechSeq = -1; lastCut = seq;
+      if (performance.now() < ignoreEndUntil) return;   // already sent with "Send now"
       if (localState === "hearing") localState = null;
       if (!wanted()) { render(); return; }
+      lastManual = false;
+      console.info(`AirGenie: sent ${(audio.length / 16000).toFixed(1)} s of audio (pause heard)`);
       beginTurn();
       serverState = "transcribing";
       send(toInt16(audio).buffer);
       render();
     }
-    function onVADMisfire() { if (localState === "hearing") { localState = null; render(); } }
+    function onVADMisfire() { speechSeq = -1; if (localState === "hearing") { localState = null; render(); } }
+
+    function send_(auto) {
+        if (!vad || !wanted()) return false;
+        const from = Math.max(base, lastCut, seq - Math.round(MAX_SEND_S / FRAME_S),
+                              speechSeq >= 0 ? speechSeq : seq - Math.round(SEND_LOOKBACK_S / FRAME_S));
+        const parts = frames.slice(from - base);
+        const n = parts.reduce((a, f) => a + f.length, 0);
+        if (n < 16000 * 0.3) return false;
+        const audio = new Float32Array(n);
+        let at = 0; parts.forEach((f) => { audio.set(f, at); at += f.length; });
+        speechSeq = -1; lastCut = seq; ignoreEndUntil = performance.now() + 500;
+        if (player.active()) { player.stop(); dropAudio = true; }
+        // Drop the VAD's unfinished turn (submitUserSpeechOnPause is off) so it doesn't send the same words again.
+        chain = chain.then(() => vad.pause()).then(() => (active ? vad.start() : null)).catch((err) => console.warn("VAD", err));
+        localState = null;
+        lastManual = true;
+        console.info(`AirGenie: sent ${(n / 16000).toFixed(1)} s of audio (${auto ? "cut by time" : "Send now"})`);
+        beginTurn();
+        serverState = "transcribing";
+        send(toInt16(audio).buffer);
+        render();
+        return true;
+    }
 
     return {
       get on() { return !!vad; },
       get muted() { return muted; },
       get loading() { return !!loading; },
+      get listening() { return wanted(); },
+      /** Send what the caller has said so far, without waiting for the VAD to hear a pause. False if too short. */
+      sendNow() { return send_(false); },
+      get lastManual() { return lastManual; },
       /** Load the model (on the Start call tap, so the browser allows the mic). False: push-to-talk instead. */
       load() {
         if (vad || failed) return Promise.resolve(!!vad);
@@ -369,7 +424,7 @@
         loading = window.vad.MicVAD.new({
           model: "v5", baseAssetPath: VAD_BASE, onnxWASMBasePath: VAD_BASE, startOnLoad: false,
           audioContext: player.context(), submitUserSpeechOnPause: false, preSpeechPadMs: 300, ...settings(),
-          onSpeechRealStart, onSpeechEnd, onVADMisfire,
+          onSpeechStart, onSpeechRealStart, onSpeechEnd, onVADMisfire, onFrameProcessed,
         }).then((v) => { vad = v; applied = ""; loading = null; render(); return true; }).catch((err) => {
           failed = true; loading = null;
           console.warn("Silero VAD failed to load; using push-to-talk", err);
@@ -390,7 +445,10 @@
           if (!on && localState === "hearing") localState = null;
           chain = chain.then(() => (on ? vad.start() : vad.pause())).catch((err) => console.warn("VAD", err));
         }
-        const key = `${player.active()}|${elderly}`;
+        const playing = player.active();
+        if (wasPlaying && !playing) lastCut = seq;   // AirGenie's own voice is never part of a hand-sent turn
+        wasPlaying = playing;
+        const key = `${playing}|${elderly}`;
         if (key !== applied) { applied = key; vad.setOptions(settings()); }
       },
       toggleMute() { muted = !muted; render(); },
@@ -473,6 +531,10 @@
         break;
       case "nospeech":
         awaitingTranscript = false;
+        if (hands.on && hands.lastManual) {   // sent by hand or cut by time, and still no words: tell the caller
+          notice("I couldn't make out any words in that. Speak a little closer to the mic, then tap Send now.");
+          break;
+        }
         if (hands.on) break;                  // a cough or room noise in hands-free mode: just keep listening
         notice("I didn't hear any speech. Tap, say your question, then tap again. If it keeps happening, check that this site can use your microphone.");
         break;
@@ -730,10 +792,20 @@
     sendText(b.dataset.q);
   }));
 
-  // Hold the space bar to talk (when not typing). Push-to-talk only: hands-free needs no key.
+  function onSendNow() {
+    player.resume();
+    if (!hands.sendNow()) notice("Nothing to send yet: say your question, then tap Send now.");
+  }
+  els.sendNow.addEventListener("click", onSendNow);
+
+  // Push-to-talk: hold the space bar to talk (when not typing). Hands-free: the space bar is "Send now".
   let spaceHeld = false;
   const typing = (t) => t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
   document.addEventListener("keydown", (e) => {
+    if (e.code === "Space" && !e.repeat && !typing(e.target) && hands.on && !els.sendNow.hidden
+        && !(e.target && e.target.tagName === "BUTTON")) {
+      e.preventDefault(); onSendNow(); return;
+    }
     if (e.code !== "Space" || e.repeat || typing(e.target) || !ws || !ready || hands.on) return;
     if (!["talk"].includes(els.talk.dataset.mode)) return;
     e.preventDefault(); spaceHeld = true; onTalk();

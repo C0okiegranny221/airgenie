@@ -188,6 +188,10 @@ svg { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 2
 .plate[data-mode="muted"] { background: var(--paper); color: var(--ink); }
 .plate[data-mode="busy"] { background: var(--paper); color: var(--ink-soft); cursor: progress; box-shadow: none; }
 .plate:disabled { cursor: not-allowed; }
+.send-now { width: 100%; justify-content: center; background: var(--ink); color: var(--yellow); }
+.send-now:hover { background: #000; }
+.send-now[data-hearing="true"] { outline: 3px solid var(--yellow); outline-offset: 2px; }
+.send-now[hidden] { display: none; }
 .plate--small { width: auto; padding: var(--space-3) var(--space-5); }
 .plate--small svg { font-size: 1.6rem; }
 .plate--small .plate__label [lang="hi"] { font-size: 1.15rem; }
