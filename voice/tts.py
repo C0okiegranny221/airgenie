@@ -1,10 +1,14 @@
 """Local text-to-speech with Kokoro-82M (24 kHz).
 
 Each piece of text is routed by script: Devanagari (Hindi / Hinglish replies) goes to Kokoro's Hindi
-pipeline and voice, anything else to the English one. Both pipelines share one copy of the model.
+pipeline and voice, anything else to the English one. A call in an extra language (agent/languages.py) is routed
+by that language instead: Kokoro's Spanish, French, Italian or Portuguese pipeline and voice, Meta's MMS voice for
+Kannada, Gujarati, Malayalam, Marathi and Punjabi (16 kHz, resampled to 24 kHz), or the Kokoro Hindi voice for Urdu
+(written in Devanagari). All Kokoro pipelines share one copy of the model.
 """
 import logging
 import re
+import threading
 import time
 from functools import lru_cache
 
@@ -17,6 +21,7 @@ from voice.hindi_words import DIGITS, LETTERS, SPELLING_FIXES, WORDS
 log = logging.getLogger(__name__)
 
 DEVANAGARI = re.compile(r"[ऀ-ॿ]")
+URDU_SCRIPT_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]+")
 
 ENGLISH_REPLACEMENTS = [
     (r"(?:₹|\bRs\.?|\bINR)\s?([\d,]+(?:\.\d+)?)", r"\1 rupees"),
@@ -162,17 +167,118 @@ def _hindi():
     return KPipeline(lang_code="h", repo_id="hexgrad/Kokoro-82M", model=_english().model)
 
 
+@lru_cache(maxsize=None)
+def _extra(lang_code: str):
+    from kokoro import KPipeline
+
+    return KPipeline(lang_code=lang_code, repo_id="hexgrad/Kokoro-82M", model=_english().model)
+
+
+def normalize_extra(text: str, language: str) -> str:
+    """Speakable text for an extra language: its units and acronyms, markdown and URLs removed."""
+    from agent import languages
+
+    for pattern, repl in languages.get(language).replacements:
+        text = re.sub(pattern, repl, text)
+    text = re.sub(r"[*#_`>|]", " ", re.sub(r"https?://\S+", "", text))
+    text = re.sub(r"(?<=\d),(?=\d{3}\b)", "", text)  # 10,000 -> 10000
+    return re.sub(r"\s+", " ", text).strip()
+
+
+_mms_lock = threading.Lock()  # MMS runs on the CPU; one model object per language, its settings set per call
+
+
+@lru_cache(maxsize=None)
+def _mms(model_id: str):
+    from transformers import AutoTokenizer, VitsModel
+
+    return AutoTokenizer.from_pretrained(model_id), VitsModel.from_pretrained(model_id).eval()
+
+
+@lru_cache(maxsize=None)
+def _spell_tables(code: str) -> tuple[dict, list]:
+    from rag.pnr_speech import _data
+
+    return _data()["letters"].get(code, {}), _data()["digits"].get(code, [])
+
+
+def normalize_mms(text: str, language: str) -> str:
+    """Speakable text for an MMS voice, which silently drops anything outside its own alphabet: units become words,
+    and any digits or letter+digit codes the reply still has are spelled one symbol at a time in the language
+    (the prompt asks for numbers as words; this only catches slips). Other Latin words are left (MMS skips them)."""
+    from agent import languages
+
+    lang = languages.get(language)
+    for pattern, repl in lang.replacements:
+        text = re.sub(pattern, repl, text)
+    letters, digits = _spell_tables(lang.code)
+    spell = lambda s: " ".join(letters.get(ch.upper(), "") if ch.isalpha() else digits[int(ch)] for ch in s if ch.isalnum())
+    text = re.sub(r"(?<=\d)[,.](?=\d)", "", text)
+    text = CODE_RE.sub(lambda m: f" {spell(m.group(0))} ", text)
+    text = re.sub(r"\d", lambda m: f" {digits[int(m.group(0))]} ", text)
+    text = re.sub(r"[*#_`>|]", " ", re.sub(r"https?://\S+", "", text))
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _synthesize_mms(text: str, language: str, speed: float) -> np.ndarray:
+    import torch
+    from scipy.signal import resample_poly
+
+    from agent import languages
+
+    lang = languages.get(language)
+    tok, model = _mms(lang.mms)
+    ids = tok(normalize_mms(text, language), return_tensors="pt")
+    if ids["input_ids"].shape[1] == 0:  # nothing left the voice can say
+        return np.zeros(0, dtype=np.float32)
+    with _mms_lock, torch.no_grad():
+        settings = lang.mms_settings
+        model.speaking_rate = settings.get("rate", 1.0) * speed  # speed < 1 (elderly mode) speaks more slowly
+        model.noise_scale = settings.get("noise", model.config.noise_scale)
+        model.noise_scale_duration = settings.get("noise_dur", model.config.noise_scale_duration)
+        wav = model(**ids).waveform[0].numpy().astype(np.float32)
+    return resample_poly(wav, CONFIG.tts_rate, model.config.sampling_rate).astype(np.float32)
+
+
+def _synthesize_extra(text: str, language: str, speed: float, voice: str | None = None) -> np.ndarray:
+    """voice: another Kokoro voice of that language (a custom agent's male voice); MMS languages have one."""
+    from agent import languages
+
+    lang = languages.get(language)
+    if lang.tts == "mms":
+        return _synthesize_mms(text, language, speed)
+    with LOCK:
+        chunks = [r.audio for r in _extra(lang.kokoro)(normalize_extra(text, language), voice=voice or lang.voice, speed=speed)
+                  if r.audio is not None]
+    if not chunks:
+        return np.zeros(0, dtype=np.float32)
+    return np.concatenate([np.asarray(c, dtype=np.float32) for c in chunks])
+
+
 def synthesize(text: str, voice: str | None = None, speed: float = 1.0, voices: tuple[str, str] | None = None,
-               airline: bool = True) -> np.ndarray:
+               airline: bool = True, language: str | None = None) -> np.ndarray:
     """Float32 mono audio at CONFIG.tts_rate for one piece of text. speed < 1 speaks more slowly (elderly mode).
     voices: an (English, Hindi) voice pair, picked by the text's script (custom demo agents); a male pair ("hm_")
-    also turns off the feminine first-person fix."""
+    also turns off the feminine first-person fix. language: the call's language; an extra one (agent/languages.py)
+    picks that language's voice, whatever the script (or `voice`, when it names another voice of that language)."""
+    from agent import languages
+
+    extra = languages.get(language)
+    if extra and extra.tts != "hindi":
+        return _synthesize_extra(text, language, speed, voice)
+    if extra:  # Urdu: Devanagari Hindustani, read by the Hindi voice whatever the script check says
+        voice = voice or CONFIG.tts_voice_hindi
+        # The Hindi voice reads Urdu script as a string of letter names (2026-12-13: "اٹھارہ اکتوبر" in a reply).
+        # The prompt forbids it; if the model slips, leave those words out rather than spell them.
+        text = URDU_SCRIPT_RE.sub(" ", text)
+        if not text.strip(" ,.।?!"):
+            return np.zeros(0, dtype=np.float32)
     hindi = is_hindi(text) or (voice or "").startswith(("hf_", "hm_"))
     pipeline = _hindi() if hindi else _english()
     if voices and not voice:
         voice = voices[1] if hindi else voices[0]
     voice = voice or (CONFIG.tts_voice_hindi if hindi else CONFIG.tts_voice)
-    feminine = not (voices and voices[1].startswith("hm_"))
+    feminine = not ((voices and voices[1].startswith("hm_")) or voice.startswith("hm_"))
     with LOCK:
         chunks = [r.audio for r in pipeline(normalize(text, feminine, airline), voice=voice, speed=speed)
                   if r.audio is not None]

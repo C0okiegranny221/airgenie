@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#111111">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%23F2C200'/%3E%3Crect x='2' y='2' width='28' height='28' rx='3' fill='none' stroke='%23111' stroke-width='2.5'/%3E%3Ctext x='16' y='22.5' font-family='Arial' font-weight='900' font-size='16' text-anchor='middle' fill='%23111'%3EAG%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="/styles.css">
-<link rel="stylesheet" href="/console.css?v=3">
+<link rel="stylesheet" href="/console.css?v=4">
 </head>
 <body class="ops">
 
@@ -26,6 +26,22 @@
   <div class="ops__me">
     <label for="me-name" class="vh">Your name</label>
     <input id="me-name" class="ops__name" maxlength="40" placeholder="Your name" autocomplete="name">
+    <details class="speaks" id="speaks">
+      <summary class="speaks__btn" id="speaks-btn">I speak: English, Hindi</summary>
+      <fieldset class="speaks__menu" id="speaks-menu">
+        <legend>Languages I speak, besides English and Hindi. Callers in them ring you first.</legend>
+        <label class="speaks__opt"><input type="checkbox" value="spanish"> Spanish</label>
+        <label class="speaks__opt"><input type="checkbox" value="french"> French</label>
+        <label class="speaks__opt"><input type="checkbox" value="italian"> Italian</label>
+        <label class="speaks__opt"><input type="checkbox" value="portuguese"> Portuguese</label>
+        <label class="speaks__opt"><input type="checkbox" value="kannada"> Kannada</label>
+        <label class="speaks__opt"><input type="checkbox" value="gujarati"> Gujarati</label>
+        <label class="speaks__opt"><input type="checkbox" value="malayalam"> Malayalam</label>
+        <label class="speaks__opt"><input type="checkbox" value="marathi"> Marathi</label>
+        <label class="speaks__opt"><input type="checkbox" value="punjabi"> Punjabi</label>
+        <label class="speaks__opt"><input type="checkbox" value="urdu"> Urdu</label>
+      </fieldset>
+    </details>
     <span class="ops__conn" id="conn" data-state="off">Offline</span>
   </div>
 </header>
@@ -105,6 +121,6 @@
 </main>
 
 <script src="/live-audio.js" defer></script>
-<script src="/console.js?v=3" defer></script>
+<script src="/console.js?v=6" defer></script>
 </body>
 </html>

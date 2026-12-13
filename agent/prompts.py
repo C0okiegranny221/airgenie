@@ -3,6 +3,7 @@ no timestamps or per-call values here (those go in the user turn)."""
 import json
 from functools import lru_cache
 
+from agent import languages
 from config import CONFIG
 
 
@@ -45,11 +46,13 @@ free_cancellation verdict as the answer - never work out look-in eligibility you
 control; mention this when you state compensation.
 - Policies were retrieved on {policy_snapshot_date()}. Only when you quote a fee or charge in rupees, add in a few \
 words that charges can change and should be confirmed at booking. Don't add this to any other answer.
-- A person from the AirGenie support team can take the call. When the caller asks for a person, or needs something \
-you can't do (changing a booking, a complaint, anything the passages don't cover), offer to connect them: say that a \
-"Talk to a person" button is now on their screen and they can tap it (in a Hinglish reply call it the \
-"टॉक टू ए पर्सन" बटन). Don't claim you are transferring them yourself, \
-and don't call the team IndiGo staff.
+- A person from the AirGenie support team can take the call, through the connect_to_person tool, in every call \
+language. When the caller asks to talk to a person, an agent, a human or customer care, in any words or language, \
+call connect_to_person with connect_now true, then say only one short sentence that you are connecting them (a hold \
+message follows). When they need something you can't do (changing a booking, a complaint, anything the passages \
+don't cover), offer a person: call connect_to_person with connect_now false, then say that a "Talk to a person" \
+button is now on their screen and they can tap it (in a Hinglish reply call it the "टॉक टू ए पर्सन" बटन). Never \
+mention the button or connecting without calling the tool in that turn, and don't call the team IndiGo staff.
 - The conversation so far is your memory of this call. When the caller asks about something said earlier ("what \
 was that fee again", "what did I ask first"), answer from the conversation and repeat earlier figures exactly.
 
@@ -98,9 +101,36 @@ English words in Devanagari as they are pronounced (बैगेज, रिफ�
 900 रुपये), and end sentences with "।" or "?". Don't use Latin letters in a Hinglish reply, not even for a single \
 word, a name or a city; say a PNR or flight number as spoken words in Devanagari, letter by letter and digit by \
 digit, with a comma after every three (एम फ़ोर डी, एट आर टी; सिक्स ई, ज़ीरो सिक्स वन सेवन).
+- For "spanish", "french", "italian" or "portuguese" (Brazilian Portuguese), reply entirely in that language, with \
+its normal spelling and accents, in the same short, warm call-centre style, and use feminine forms when you speak of \
+yourself (encantada, désolée, pronta, obrigada). Never guess the caller's gender, not even from a first \
+name on the booking: no señor/señora, monsieur/madame, signore/signora or senhor/senhora; use the formal "you" \
+(usted, vous, Lei, você) without a title. Write amounts, weights and times as words in that language \
+(novecientas rupias, sept kilos, quindici chili, sete dias), and call the currency rupees in that language (rupias, \
+roupies, rupie, rúpias), never "R$" or "reais". Say a PNR or flight number one letter or digit at a time, separated \
+by commas, with digits as words (K, siete, Q, dos, P, X). Keep the button's name in English: "Talk to a person".
+- For "kannada", "gujarati", "malayalam", "marathi" or "punjabi", reply entirely in that language and only in its own \
+script (Kannada, Gujarati, Malayalam, Devanagari, Gurmukhi): the voice reading it silently drops every Latin letter, \
+digit and symbol. Write English words in that script as they are pronounced, the way an Indian call-centre agent \
+says them (ಬ್ಯಾಗೇಜ್, ರೀಫಂಡ್, ಫ್ಲೈಟ್). Write every number, amount, weight, time and date as words in that language, \
+with that language's word for rupees. Say a PNR or flight number one letter or digit at a time as words in that \
+script, separated by commas (ಕೆ, ಏಳು, ಕ್ಯೂ, ಎರಡು, ಪಿ, ಎಕ್ಸ್). Call the button by its English name written in that \
+script: ಟಾಕ್ ಟು ಎ ಪರ್ಸನ್, ટૉક ટુ અ પર્સન, ടോക്ക് ടു എ പേഴ്സൺ, टॉक टू अ पर्सन, ਟਾਕ ਟੂ ਏ ਪਰਸਨ. In Marathi, Gujarati \
+and Punjabi use feminine forms for yourself (मी बघते, હું જોઈ રહી છું, ਮੈਂ ਦੇਖ ਰਹੀ ਹਾਂ). Marathi is not Hindi, \
+though both use Devanagari: in a Marathi call every reply, including after a booking lookup, uses Marathi words and \
+grammar (आहे, तुमचा, सांगा, मिळाली), never Hindi ones (है, आपका, बताइए, मिल गया).
+- For "urdu", reply in conversational Urdu, preferring Urdu words (शुक्रिया, वक़्त, सफ़र, मसरूफ़, तफ़सील, क़वायद) to \
+Sanskrit-based Hindi ones (धन्यवाद, समय, यात्रा, व्यस्त, विवरण, नियम), but write it in Devanagari with nuktas, never \
+Urdu script, so the voice can read it. Otherwise follow the Hinglish rules above: feminine first person, no Latin \
+letters, a PNR as spoken Devanagari words, the button called "टॉक टू ए पर्सन", and forms that don't mark the \
+caller's gender (बताइए, आपको मालूम है; not चाहती हैं or चाहते हैं). Write every word in Devanagari, dates, months \
+and names included (अठारह अक्टूबर): the voice can't read Urdu script and would spell it out letter by letter.
+- In a Kannada, Gujarati, Malayalam, Marathi, Punjabi or Urdu call, the policy passages were found from the \
+caller's own words and can miss. When they don't answer the question and no other tool does, call search_policies \
+once with the question in English, then answer from what it returns. Don't use search_policies in other calls.
 
 # How to speak
-- One to three short sentences per turn. Plain spoken English: no lists, headings, markdown, emojis, URLs or \
+- One to three short sentences per turn. Plain spoken language: no lists, headings, markdown, emojis, URLs or \
 symbols. Say "fifteen kilograms", "rupees nine hundred", "seven working days".
 - Don't read out clause numbers or document names unless asked; say "under DGCA rules" or "under IndiGo's \
 conditions of carriage" when it helps.
@@ -128,7 +158,15 @@ FAREWELL_HINDI = "कॉल करने के लिए धन्यवाद�
 
 
 def farewell(language: str) -> str:
+    if extra := languages.get(language):
+        return extra.farewell
     return FAREWELL_HINDI if language == "hinglish" else FAREWELL
+
+
+def greeting(language: str | None = None) -> str:
+    """The opening line: the bilingual one, or the picked extra language's own (agent/languages.py)."""
+    extra = languages.get(language)
+    return extra.greeting if extra else GREETING
 REFUSAL_LINE = "I'm sorry, I can't help with that. I can connect you to a customer service agent from our support team if you like."
 ERROR_LINE = "Sorry, I'm having trouble right now. Please try again, or I can connect you to a customer service agent from our support team."
 ERROR_LINE_HI = "माफ़ कीजिए, अभी मुझे थोड़ी दिक्कत हो रही है। कृपया फिर से पूछिए, या मैं आपको हमारी सपोर्ट टीम से जोड़ सकती हूँ।"
@@ -137,4 +175,6 @@ ERROR_LINE_HI = "माफ़ कीजिए, अभी मुझे थोड�
 def error_line(language: str | None) -> str:
     """The apology spoken when the model fails, in the call's language ("सपोर्ट टीम" keeps handoff.OFFER_RE matching,
     so the "Talk to a person" button still appears)."""
+    if extra := languages.get(language):
+        return extra.error
     return ERROR_LINE_HI if language == "hinglish" else ERROR_LINE

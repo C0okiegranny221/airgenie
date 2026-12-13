@@ -64,6 +64,34 @@ reranker. Hinglish callers get replies written in Devanagari (prompt rule). `voi
 sentence by script to Kokoro's Hindi or English voice, and `voice/sentence_splitter.py` releases speakable pieces
 early (including at the Hindi danda `।`).
 
+**Extra languages** (`agent/languages.py`; branch `languages-phase1`): Spanish, French, Italian and Brazilian
+Portuguese, picked in the page's "Call language" menu and sent as `language` in the `start` message.
+`CallSession.set_language` fixes it for the call (no guessing; `turn_language` follows it). The language, not the
+script, then routes every step: `stt.transcribe(..., language=)` uses Whisper-turbo with the language forced (loaded on
+first use), `tts.synthesize(..., language=)` uses that language's Kokoro pipeline and voice (`normalize_extra` for
+units), `retrieve` skips the English keyword index (vector-only), and the prompt's language rule covers replies.
+Each language's fixed lines (greeting, farewell, error line, fillers, handover lines, goodbye words) live in its
+`Language` entry and are merged into `fillers.LINES` / `handoff.LINES`; `server.prepare_greeting` /
+`prepare_language` synthesise them when the first call in that language starts, not at startup. Keyword rules
+(caller details, elderly/repeat phrases, mood) stay English/Hindi only. `find_booking_in_speech` reads digit words in
+these languages and accepts a PNR one symbol off only when the last name also matches. Lines are Claude-written and
+unchecked by native speakers. Custom demo agents offer them too (see Custom demo agents).
+Phase 2 adds Kannada, Gujarati, Malayalam, Marathi, Punjabi (IndicConformer on the CPU, revision pinned in
+`voice/stt.py`, CTC decoder for Gujarati; Meta MMS voices at 16 kHz resampled to 24 kHz, per-language rate/noise in
+`mms_settings`, `tts.normalize_mms` spells any leftover digits or codes in the script) and Urdu (IndicConformer, Urdu
+script in; replies in Devanagari Hindustani read by the Kokoro Hindi voice, with any Urdu-script words removed before
+it speaks). Their replies must be fully in their own script (MMS drops Latin letters and digits), which the prompt
+asks for; the button is named in that script (`Language.button`, part of `handoff.OFFER_RE`). Native-script PNRs go
+through `rag/pnr_speech.py` (tables in `data/pnr_speech.json`). Their passages come from vector-only search on the
+native words; the `search_policies` tool lets the model run one English search when those miss (instead of a local
+translation model). MMS voices are CC-BY-NC: demo only.
+Console with these languages: `languages.TOPICS` adds each language's topic words to `ops/departments.KEYWORDS` (and
+so the filler topics). Agents tick the extra languages they speak ("I speak" menu, `languages` message,
+`Agent.languages`); a waiting caller in one of them alerts those agents first and the rest after 15 s
+(`console.js` `alertWhenMine`), and the card says who speaks it. At handover, `summarise_so_far` uses
+`TranslatedHandoffBrief` for these calls, so the same single request also returns the conversation in English
+(`summary_data()["in_english"]`, shown on the card and in Telegram).
+
 **Web server** (`server.py`), one WebSocket per call at `/ws`:
 - JSON frames carry control and text. Binary frames from the browser are one whole 16 kHz int16 utterance, except
   during a live handover, when they are relayed PCM. The protocol is in the module docstring.
@@ -108,8 +136,12 @@ early (including at the Hindi danda `।`).
   a transfer to another department. One live transfer per console.
 - No answer within `RING_TIMEOUT_S`, or nobody on duty and no Telegram: the caller is offered a callback
   (`callback_offer` → form → callback ticket) instead of more hold.
-- The button only appears after `ASK_RE` (caller asks) or `OFFER_RE` (AirGenie offers) matches. `OFFER_RE` is
-  tied to the prompt's exact button wording ("Talk to a person" / "टॉक टू ए पर्सन"): change both together.
+- The model drives it with the `connect_to_person` tool (`rag/tools.py`), in any call language: `connect_now=false`
+  offers a person (the button appears), `connect_now=true` (the caller asked by voice) also rings the team right
+  after the reply, as if they had tapped it. The tool sets `session.person_request`; `Call.maybe_offer_handoff` acts
+  on it after the turn. Before the tool, other languages' replies said the button was there but the reply-wording
+  regex missed them. `ASK_RE` (caller asks) and `OFFER_RE` (AirGenie offers; tied to the prompt's button wording
+  "Talk to a person" / "टॉक टू ए पर्सन") remain as a fallback that only shows the button.
 - Twilio voice was tried and abandoned: the free trial can't place server-initiated calls.
 
 **Custom demo agents** ("Build your own agent" on the home page; `agent/custom.py`, `web/builder.js`):
@@ -127,7 +159,15 @@ early (including at the Hindi danda `।`).
 - Hidden agents: `custom.HIDDEN_SAMPLES` are hand-written agents that are never listed as chips.
   `custom.hidden_match` (rules in `HIDDEN_ROUTES`) sends a matching description straight to one, with no LLM call
   and no rate-limit use; today a hiring screen for a software/SDE role → `sample-hiring-sde`.
-- Languages: `custom.LANGUAGES` is english / hindi / hinglish. The card's choice picks the greeting and sets the
+- Extra languages: the card's language menu also offers the ten extra call languages (`custom.LANGUAGES`,
+  `language_options()`). The samples' greetings, agent names per Indian script, and gender-neutral fillers, goodbye
+  and apology lines are hand-written in `agent/custom_languages.py`; a generated agent gets its greeting and names in
+  a language from one small LLM call the first time it's picked (`custom.ensure_language`, also
+  `GET /api/agents/{id}/greeting?language=`), kept on the profile, with Indian-script output checked letter by
+  letter (`in_script`, one retry; Flash-Lite romanised Malayalam once). The prompt's language section is swapped for
+  `_extra_language_rules`. Voices: Kokoro male voices em_alex / im_nicola / pm_alex, none for French (female voice
+  used), one MMS voice per Indian language, Urdu on the agent's Hindi voice (`custom.tts_voice`).
+- Languages (base): `custom.BASE_LANGUAGES` is english / hindi / hinglish. The card's choice picks the greeting and sets the
   Hindi reply style (`system_prompt(..., style)`); every sample needs all three greetings, Hindi and Hinglish in
   Devanagari only (tested). "Hear it" on the card plays `GET /api/agents/{id}/preview?voice=&language=`, built from
   the same per-voice clip cache the call uses, so a call started after a preview greets with no wait.
@@ -147,6 +187,9 @@ monkeypatch `ops.tickets.CONFIG` / `ops.records.CONFIG` and call their `reset()`
 
 ## Operating notes
 
+- In-person demos skip the tunnel: `sh scripts/make_local_cert.sh` makes a self-signed cert in `certs/` (gitignored)
+  for the Mac's Wi-Fi address, and `HOST=0.0.0.0 SSL_CERTFILE=certs/local.pem SSL_KEYFILE=certs/local-key.pem`
+  serves HTTPS to other devices on the hotspot (browsers allow the mic only on HTTPS or localhost).
 - The live demo runs on the developer's Mac behind ngrok (`PUBLIC_URL` in `.env`). Restarting `server.py` drops
   active calls; the page loads at once, but calls say "still loading" until warm-up finishes.
 - The server log contains binary progress-bar bytes: read it with `grep -a`.

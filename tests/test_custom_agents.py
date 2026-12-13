@@ -84,11 +84,11 @@ def app(tmp_path, monkeypatch):
         monkeypatch.setattr(f"{mod}.CONFIG", NS(calls_dir=tmp_path))
     monkeypatch.setattr(server, "_unavailable", lambda: None)
     spoken = []
-    monkeypatch.setattr(server, "custom_speak", lambda text, voice, speed=1.0: spoken.append((voice, text)) or [(text, b"RIFF")])
-    monkeypatch.setattr(server, "prepare_custom_lines", lambda voice, speed: None)
+    monkeypatch.setattr(server, "custom_speak", lambda text, voice, speed=1.0, language=None: spoken.append((voice, text)) or [(text, b"RIFF")])
+    monkeypatch.setattr(server, "prepare_custom_lines", lambda voice, speed, language=None: None)
     monkeypatch.setattr(server.Call, "synth", lambda self, s: b"RIFF")
     agent = FakeAgent()
-    monkeypatch.setattr(custom, "make_agent", lambda profile, voice, style="hinglish": agent)
+    monkeypatch.setattr(custom, "make_agent", lambda profile, voice, style="hinglish", language=None: agent)
     reports = []
 
     def fake_report(session, profile):
@@ -185,7 +185,7 @@ def test_preview_returns_the_greeting_as_audio(app, monkeypatch):
 
     client, spoken, *_ = app
     monkeypatch.setattr(server, "_cache", {"greeting": []})
-    monkeypatch.setattr(server, "custom_speak", lambda text, voice, speed=1.0: spoken.append((voice, text))
+    monkeypatch.setattr(server, "custom_speak", lambda text, voice, speed=1.0, language=None: spoken.append((voice, text))
                         or [(text, server.wav_bytes(np.zeros(2400, dtype=np.float32)))])
     r = client.get("/api/agents/sample-health/preview", params={"voice": "male", "language": "hinglish"})
     assert r.status_code == 200 and r.headers["content-type"] == "audio/wav" and r.content[:4] == b"RIFF"
@@ -213,3 +213,128 @@ def test_hidden_agent_is_served_but_not_listed(app, monkeypatch):
     assert out["id"] == "sample-hiring-sde" and out["profile"]["business"] == "Kestrel Labs"
     assert "sample-hiring-sde" not in [s["id"] for s in client.get("/api/agents/samples").json()["samples"]]
     assert custom.STORE.get("sample-hiring-sde") is custom.HIDDEN_SAMPLES["sample-hiring-sde"]  # calls can use it
+
+
+# ---------- custom agents in the extra call languages (agent/custom_languages.py) ----------
+
+from agent import custom_languages as extra_lines  # noqa: E402
+from agent import languages  # noqa: E402
+
+LATIN_OR_DIGIT = re.compile(r"[A-Za-z0-9]")
+URDU_SCRIPT = re.compile(r"[؀-ۿ]")
+ALL_SAMPLES = {**custom.SAMPLES, **custom.HIDDEN_SAMPLES}
+
+
+@pytest.mark.parametrize("sample_id", list(ALL_SAMPLES))
+def test_every_sample_speaks_every_extra_language(sample_id):
+    p = ALL_SAMPLES[sample_id]
+    assert set(p["languages"]) == set(languages.EXTRA)
+    for lang, spec in languages.EXTRA.items():
+        assert p["languages"][lang]["greeting"].count("{name}") == 1, (sample_id, lang)
+        for voice in custom.VOICES:
+            text = custom.greeting(p, voice, lang)
+            assert "{name}" not in text
+            if spec.tts == "mms":  # the MMS voices drop Latin letters and digits
+                assert not LATIN_OR_DIGIT.search(text), (sample_id, lang, voice, text)
+            if lang == "urdu":  # read by the Hindi voice: Devanagari only
+                assert not URDU_SCRIPT.search(text) and not LATIN_OR_DIGIT.search(text), text
+
+
+def test_sample_names_are_written_in_each_script():
+    p = custom.SAMPLES["sample-vc"]
+    assert custom.name(p, "male", language="kannada") == "ಅರ್ಜುನ್"
+    assert custom.name(p, "female", language="malayalam") == "റിയ"
+    assert custom.name(p, "male", language="marathi") == "अर्जुन"  # Devanagari as in Hindi
+    assert custom.name(p, "female", language="spanish") == "Riya"
+    every_name = {n for s in ALL_SAMPLES.values() for v in s["names"].values() for n in v[:1]}
+    for script in extra_lines.SCRIPT_NAMES.values():
+        assert every_name <= set(script)
+
+
+def test_fixed_lines_exist_for_every_extra_language():
+    for lang, spec in languages.EXTRA.items():
+        assert custom.line_key(lang) == lang
+        lines = [*custom.FILLERS[lang], custom.FAREWELL[lang], custom.apology(lang)]
+        if spec.tts == "mms":
+            assert not any(LATIN_OR_DIGIT.search(t) for t in lines), lang
+    assert custom.line_key("hindi") == "hinglish" and custom.line_key("english") == "english"
+
+
+def test_voices_per_language():
+    assert custom.tts_voice("spanish", "male") == "em_alex" and custom.tts_voice("spanish", "female") == "ef_dora"
+    assert custom.tts_voice("french", "male") == "ff_siwis"  # no male French voice in Kokoro
+    assert custom.tts_voice("urdu", "male") == "hm_omega"
+    assert custom.tts_voice("kannada", "male") is None  # one MMS voice
+    assert custom.one_voice("french") and custom.one_voice("kannada")
+    assert not custom.one_voice("spanish") and not custom.one_voice("urdu") and not custom.one_voice("english")
+
+
+def test_extra_language_prompt_replaces_the_hindi_rules():
+    p = custom.SAMPLES["sample-health"]
+    base = custom.system_prompt(p, "female", "hinglish")
+    assert custom.system_prompt(p, "female", "hinglish", None) == base  # unchanged for English/Hindi calls
+    kn = custom.system_prompt(p, "male", "hinglish", "kannada")
+    assert "only in Kannada" in kn and "Latin letter and digit" in kn and "Hinglish" not in kn
+    assert "ಸಮೀರ್ in Kannada" in kn
+    mr = custom.system_prompt(p, "female", "hinglish", "marathi")
+    assert "Marathi is not Hindi" in mr and "मी सांगते" in mr
+    es = custom.system_prompt(p, "male", "hinglish", "spanish")
+    assert "usted" in es and "encantado" in es
+    ur = custom.system_prompt(p, "female", "hinglish", "urdu")
+    assert "never Urdu script" in ur and "मैं बताती हूँ" in ur
+
+
+def test_generated_agent_gets_a_language_from_one_llm_call(monkeypatch):
+    profile = {k: v for k, v in custom.SAMPLES["sample-cars"].items() if k != "languages"}
+    calls = []
+
+    def fake_parse(system, user, schema, effort, max_tokens):
+        calls.append(system)
+        return NS(output=schema(greeting="ನಮಸ್ಕಾರ, ನನ್ನ ಹೆಸರು {name}.", female_name="ಅಂಜಲಿ", male_name="ರೋಹನ್"),
+                  stop_reason="stop")
+    monkeypatch.setattr(custom.structured, "parse", fake_parse)
+    assert custom.greeting(profile, "male", "kannada") == "ನಮಸ್ಕಾರ, ನನ್ನ ಹೆಸರು ರೋಹನ್."
+    assert custom.greeting(profile, "female", "kannada") == "ನಮಸ್ಕಾರ, ನನ್ನ ಹೆಸರು ಅಂಜಲಿ."
+    assert len(calls) == 1 and "no Latin letters" in calls[0]  # kept on the profile after the first call
+    assert "kannada" in custom.public(profile)["greetings"]["male"]
+    assert "spanish" not in custom.public(profile)["greetings"]["male"]  # not asked for yet: no LLM call
+
+
+def test_greeting_endpoint_and_public_languages(app):
+    client, *_ = app
+    out = client.get("/api/agents/sample-it/greeting", params={"language": "gujarati"}).json()
+    assert out["greetings"]["female"].startswith("મેરિડિયન") and "નિશા" in out["greetings"]["female"]
+    assert client.get("/api/agents/sample-it/greeting", params={"language": "klingon"}).status_code == 404
+    sample = client.get("/api/agents/samples").json()["samples"][0]["profile"]
+    assert [o["id"] for o in sample["language_options"]] == list(custom.LANGUAGES)
+
+
+def test_custom_call_in_an_extra_language(app):
+    client, spoken, agent, reports = app
+    with client.websocket_connect("/ws") as ws:
+        ws.send_text(json.dumps({"type": "start", "agent": "sample-cars", "voice": "male", "language": "punjabi"}))
+        _recv(ws, "ready")
+        assert _recv(ws, "delta")["text"].startswith("ਸਤ ਸ੍ਰੀ ਅਕਾਲ, ਮੇਰਾ ਨਾਮ ਰੋਹਨ ਹੈ")
+    assert spoken and spoken[0][0] == "male"
+
+
+def test_script_check_catches_latin_and_other_scripts():
+    assert custom.in_script("ਸਤ ਸ੍ਰੀ ਅਕਾਲ, ਮੇਰਾ ਨਾਮ ਕਰਨ ਹੈ।", "punjabi")
+    assert not custom.in_script("ਮੈਂ ਅਕक्षर ਲਰਨਿੰਗ ਤੋਂ ਹਾਂ", "punjabi")  # a Devanagari letter
+    assert not custom.in_script("namaskaram, njan", "malayalam")
+    assert not custom.in_script("ನಾಳೆ 11 ಗಂಟೆಗೆ", "kannada")
+    for sample in ALL_SAMPLES.values():  # the hand-written lines pass it
+        for lang in custom.SCRIPT_BLOCKS:
+            for v in custom.VOICES:
+                assert custom.in_script(custom.greeting(sample, v, lang), lang), (sample["business"], lang, v)
+
+
+def test_generated_language_is_asked_again_when_the_script_is_wrong(monkeypatch):
+    profile = {k: v for k, v in custom.SAMPLES["sample-cars"].items() if k != "languages"}
+    answers = iter([("namaskara, nanna hesaru {name}.", "Anjali", "Rohan"), ("ನಮಸ್ಕಾರ, ನನ್ನ ಹೆಸರು {name}.", "ಅಂಜಲಿ", "ರೋಹನ್")])
+
+    def fake_parse(system, user, schema, effort, max_tokens):
+        g, f, m = next(answers)
+        return NS(output=schema(greeting=g, female_name=f, male_name=m), stop_reason="stop")
+    monkeypatch.setattr(custom.structured, "parse", fake_parse)
+    assert custom.greeting(profile, "female", "kannada") == "ನಮಸ್ಕಾರ, ನನ್ನ ಹೆಸರು ಅಂಜಲಿ."

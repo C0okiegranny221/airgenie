@@ -3,10 +3,14 @@
     .venv/bin/python server.py            # http://127.0.0.1:8080 (PORT=...); ngrok http 8080 makes it public
 
 Protocol (JSON text frames, plus binary frames for audio):
-  browser -> server   {"type": "start", "elderly"?}        open the call (greeting is spoken)
+  browser -> server   {"type": "start", "elderly"?, "language"?}   open the call (greeting is spoken); language:
+                                                            an extra language picked on the page (agent/languages.py:
+                                                            spanish|french|italian|portuguese), fixed for the call;
+                                                            without it English/Hindi is guessed from the first turn
                       {"type": "start", "agent", "voice", "language", "elderly"?}   a custom demo agent's call
                                                             (agent/custom.py): agent id from /api/agents, voice
-                                                            female|male, language english|hindi|hinglish (the
+                                                            female|male, language english|hindi|hinglish or an
+                                                            extra language (agent/languages.py); it sets the
                                                             greeting, and how to reply to Hindi speakers)
                       <binary> int16 LE mono 16 kHz         one whole utterance, cut by Silero VAD in the page when
                                                             the caller pauses (push-to-talk release as a fallback)
@@ -53,13 +57,13 @@ from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from agent import caller_mode, fillers
+from agent import caller_mode, fillers, languages
 from agent import custom as custom_mod
 from agent import summary as summary_mod
 from agent.end_detection import is_goodbye
 from agent.llm import make_agent
 from agent.pipeline import complete_turn, end_call, run_turn
-from agent.prompts import GREETING, farewell
+from agent.prompts import GREETING, farewell, greeting as greeting_line
 from agent.session import CallSession
 from config import CONFIG, ROOT
 from gpu import LOCK
@@ -100,25 +104,34 @@ def wav_bytes(audio: np.ndarray) -> bytes:
     return buf.getvalue()
 
 
-def _speak(text: str, speed: float = 1.0, voices: tuple[str, str] | None = None) -> list[tuple[str, bytes]]:
+def _speak(text: str, speed: float = 1.0, voices: tuple[str, str] | None = None,
+           language: str | None = None, voice: str | None = None) -> list[tuple[str, bytes]]:
     """Text -> [(sentence, wav)], one entry per sentence so Hindi and English get the right voice. voices: a custom
-    demo agent's (English, Hindi) pair."""
+    demo agent's (English, Hindi) pair. language: an extra language's voice (agent/languages.py); voice: another
+    voice of that language (a custom agent's, custom.tts_voice)."""
     splitter = SentenceSplitter()
-    return [(s, wav_bytes(tts.synthesize(s, speed=speed, voices=voices, airline=voices is None)))
+    return [(s, wav_bytes(tts.synthesize(s, voice=voice, speed=speed, voices=voices, airline=voices is None,
+                                         language=language)))
             for s in splitter.feed(text + " ") + splitter.flush()]
 
 
-# Custom demo agents' fixed lines (greetings, fillers, goodbyes) per voice and speed, made on first use and kept.
-_custom_clips: dict[tuple[str, str, float], list[tuple[str, bytes]]] = {}
+# Custom demo agents' fixed lines (greetings, fillers, goodbyes) per voice, language and speed, made on first use
+# and kept. language: an extra call language (agent/languages.py), or None for English/Hindi.
+_custom_clips: dict[tuple, list[tuple[str, bytes]]] = {}
 _custom_clips_lock = threading.Lock()
 
 
-def custom_speak(text: str, voice: str, speed: float = 1.0) -> list[tuple[str, bytes]]:
-    key = (voice, text, speed)
+def _extra(language: str | None) -> str | None:
+    return language if languages.get(language) else None
+
+
+def custom_speak(text: str, voice: str, speed: float = 1.0, language: str | None = None) -> list[tuple[str, bytes]]:
+    language = _extra(language)
+    key = (voice, language, text, speed)
     with _custom_clips_lock:
         if key in _custom_clips:
             return _custom_clips[key]
-    clips = _speak(text, speed, custom_mod.VOICES[voice])
+    clips = _speak(text, speed, custom_mod.VOICES[voice], language, custom_mod.tts_voice(language, voice))
     with _custom_clips_lock:
         if len(_custom_clips) > 400:
             _custom_clips.clear()
@@ -126,25 +139,76 @@ def custom_speak(text: str, voice: str, speed: float = 1.0) -> list[tuple[str, b
     return clips
 
 
-def custom_cached(text: str, voice: str, speed: float = 1.0) -> list[tuple[str, bytes]] | None:
+def custom_cached(text: str, voice: str, speed: float = 1.0, language: str | None = None) -> list[tuple[str, bytes]] | None:
     with _custom_clips_lock:
-        return _custom_clips.get((voice, text, speed))
+        return _custom_clips.get((voice, _extra(language), text, speed))
 
 
-def prepare_custom_lines(voice: str, speed: float) -> None:
-    """Fillers and goodbyes for this voice, in the background after the greeting, so they're ready when needed."""
+def prepare_custom_lines(voice: str, speed: float, language: str | None = None) -> None:
+    """Fillers and goodbyes for this voice and the call's language, in the background after the greeting, so
+    they're ready when needed."""
     try:
-        for lines in (*custom_mod.FILLERS.values(), list(custom_mod.FAREWELL.values())):
-            for line in lines:
-                custom_speak(line, voice, speed)
+        if language := _extra(language):
+            stt.warm_language(language)  # load its recogniser before the caller's first words
+            sets = [language]
+        else:
+            sets = ["english", "hinglish"]
+        for key in sets:
+            for line in [*custom_mod.FILLERS[key], custom_mod.FAREWELL[key]]:
+                custom_speak(line, voice, speed, language)
     except Exception as e:  # a missing filler is skipped, never fatal
         log(f"[custom] preparing lines failed: {type(e).__name__}: {e}")
 
 
-def _cache_line(key: str, text: str) -> None:
+# key -> (text, language) of every fixed line, so a line that isn't made yet can be made when first needed.
+_line_text: dict[str, tuple[str, str | None]] = {}
+
+
+def _cache_line(key: str, text: str, language: str | None = None) -> None:
     """A fixed line at normal speed, and at elderly-mode speed under "<key>:slow"."""
-    _cache[key] = _speak(text)
-    _cache[f"{key}:slow"] = _speak(text, caller_mode.ELDERLY_SPEED)
+    _line_text[key] = (text, language)
+    _cache[key] = _speak(text, language=language)
+    _cache[f"{key}:slow"] = _speak(text, caller_mode.ELDERLY_SPEED, language=language)
+
+
+def language_lines(lang: str) -> list[tuple[str, str]]:
+    """(cache key, text) of an extra language's fixed lines, other than the greeting."""
+    lines = [(f"farewell:{lang}", farewell(lang))]
+    lines += [(f"handoff_{kind}:{lang}", by_lang[lang]) for kind, by_lang in handoff.LINES.items()]
+    return lines + fillers.keys((lang,))
+
+
+_prepared: set[str] = set()
+_prepare_lock = threading.Lock()
+
+
+def prepare_greeting(lang: str) -> None:
+    """An extra language's greeting, made when the first call in it starts (~1 s), then kept. Its other lines are
+    registered too, so a call can make any of them on demand before prepare_language reaches it."""
+    with _prepare_lock:
+        for key, text in language_lines(lang):
+            _line_text.setdefault(key, (text, lang))
+        if f"greeting:{lang}" not in _cache:
+            _cache_line(f"greeting:{lang}", greeting_line(lang), lang)
+
+
+def prepare_language(lang: str) -> None:
+    """Everything else for an extra language, in the background while the greeting plays: its speech recogniser
+    (Whisper-turbo, loaded on first use) and its fixed lines. Once per server start."""
+    with _prepare_lock:
+        if lang in _prepared:
+            return
+        _prepared.add(lang)
+    t0 = time.perf_counter()
+    try:
+        stt.warm_language(lang)
+        for key, text in language_lines(lang):
+            if key not in _cache:
+                _cache_line(key, text, lang)
+        log(f"[languages] {lang} ready in {time.perf_counter() - t0:.1f} s")
+    except Exception as e:  # a missing line is made on demand or skipped, never fatal
+        _prepared.discard(lang)
+        log(f"[languages] preparing {lang} failed: {type(e).__name__}: {e}")
 
 
 def warm_search() -> None:
@@ -226,6 +290,7 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
 def health():
     return JSONResponse({"ok": True, "provider": CONFIG.provider, "model": CONFIG.model,
                          "summaries": notify.channel(), "handoff": handoff.enabled(), "console": True,
+                         "languages": list(languages.EXTRA),
                          "ready": "greeting" in _cache, "key_set": bool(CONFIG.api_key()),
                          "problem": _unavailable()})
 
@@ -247,7 +312,12 @@ async def agent_preview(agent_id: str, voice: str = "female", language: str = "e
         return JSONResponse({"error": "Unknown agent, voice or language."}, 404)
     if "greeting" not in _cache:
         return JSONResponse({"error": "The voices are still loading. Try again in a minute."}, 503)
-    clips = await asyncio.to_thread(custom_speak, custom_mod.greeting(profile, voice, language), voice)
+    try:
+        text = await asyncio.to_thread(custom_mod.greeting, profile, voice, language)
+    except Exception as e:  # a generated agent's greeting in a new language needs one LLM call
+        log(f"[custom] {language} greeting failed: {type(e).__name__}: {e}")
+        return JSONResponse({"error": "Couldn't prepare the greeting in that language just now."}, 503)
+    clips = await asyncio.to_thread(custom_speak, text, voice, 1.0, language)
     pause = np.zeros(int(CONFIG.tts_rate * 0.15), dtype=np.float32)
     parts = []
     for _, wav in clips:
@@ -255,6 +325,21 @@ async def agent_preview(agent_id: str, voice: str = "female", language: str = "e
         parts += [audio, pause]
     return Response(wav_bytes(np.concatenate(parts) if parts else pause), media_type="audio/wav",
                     headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/api/agents/{agent_id}/greeting")
+def agent_greeting(agent_id: str, language: str):
+    """Both voices' greetings in an extra language, for the card. A generated agent's first request for a language
+    makes one small LLM call (custom.ensure_language); samples and repeats cost none."""
+    profile = custom_mod.STORE.get(agent_id)
+    if profile is None or language not in custom_mod.LANGUAGES:
+        return JSONResponse({"error": "Unknown agent or language."}, 404)
+    try:
+        return JSONResponse({"language": language,
+                             "greetings": {v: custom_mod.greeting(profile, v, language) for v in custom_mod.VOICES}})
+    except Exception as e:
+        log(f"[custom] {language} greeting failed: {type(e).__name__}: {e}")
+        return JSONResponse({"error": "Couldn't prepare the greeting in that language just now. Try again."}, 503)
 
 
 @app.post("/api/agents")
@@ -342,34 +427,49 @@ class Call:
         self.custom = profile
         self.voice = data.get("voice") if data.get("voice") in custom_mod.VOICES else "female"
         language = data.get("language") if data.get("language") in custom_mod.LANGUAGES else "english"
-        self.agent = custom_mod.make_agent(profile, self.voice, "hindi" if language == "hindi" else "hinglish")
+        if languages.get(language):  # an extra language: fixed for the call, like AirGenie's picker
+            self.session.set_language(language)
+        try:
+            text = await asyncio.to_thread(custom_mod.greeting, profile, self.voice, language)
+        except Exception as e:  # a generated agent's first call in a new language: its greeting needs the LLM
+            log(f"[{self.session.call_id}] custom {language} greeting failed: {type(e).__name__}: {e}")
+            await self.send("unavailable", message="Couldn't prepare this agent in that language just now. Try again "
+                                                   "in a moment, or pick another language.")
+            return False
+        self.agent = custom_mod.make_agent(profile, self.voice, "hindi" if language == "hindi" else "hinglish",
+                                           language if languages.get(language) else None)
         self.session.mode = "custom"
-        text = custom_mod.greeting(profile, self.voice, language)
-        log(f"[{self.session.call_id}] custom agent: {profile['business']} ({self.voice} voice)")
+        log(f"[{self.session.call_id}] custom agent: {profile['business']} ({self.voice} voice, {language})")
         await self.send("ready", call_id=self.session.call_id, summaries=None,
                         agent={"name": custom_mod.name(profile, self.voice), "business": profile["business"]})
         self.warm_llm()
         await self.send("delta", text=text)
         await self.send("status", state="speaking")
-        await self.play(await asyncio.to_thread(custom_speak, text, self.voice, self.speed))
+        await self.play(await asyncio.to_thread(custom_speak, text, self.voice, self.speed, self.session.language))
         await self.send("turn_done", timings=None, tools=[], model=None)
         await self.send("status", state="idle")
-        threading.Thread(target=prepare_custom_lines, args=(self.voice, self.speed), daemon=True).start()
+        threading.Thread(target=prepare_custom_lines, args=(self.voice, self.speed, self.session.language),
+                         daemon=True).start()
         return True
 
     def custom_filler(self, lang: str) -> list[tuple[str, bytes]] | None:
-        lines = custom_mod.FILLERS["hinglish" if lang == "hinglish" else "english"]
+        lines = custom_mod.FILLERS[custom_mod.line_key(lang)]
         line = lines[self.custom_fillers % len(lines)]
         self.custom_fillers += 1
-        return custom_cached(line, self.voice, self.speed)
+        return custom_cached(line, self.voice, self.speed, self.session.language)
 
     def synth(self, sentence: str) -> bytes:
         if self.custom:
-            return wav_bytes(tts.synthesize(sentence, speed=self.speed, voices=custom_mod.VOICES[self.voice], airline=False))
-        return wav_bytes(tts.synthesize(sentence, speed=self.speed))
+            return wav_bytes(tts.synthesize(sentence, voice=custom_mod.tts_voice(_extra(self.session.language), self.voice),
+                                            speed=self.speed, voices=custom_mod.VOICES[self.voice], airline=False,
+                                            language=_extra(self.session.language)))
+        return wav_bytes(tts.synthesize(sentence, speed=self.speed, language=self.session.language))
 
     def clips(self, key: str) -> list[tuple[str, bytes]]:
-        """A cached fixed line, at elderly-mode speed when that is on."""
+        """A cached fixed line, at elderly-mode speed when that is on. An extra language's line that the background
+        preparation hasn't reached yet is made now (about a second)."""
+        if key not in _cache and key in _line_text:
+            _cache_line(key, *_line_text[key])
         return (self.session.elderly and _cache.get(f"{key}:slow")) or _cache[key]
 
     async def set_elderly(self, on: bool, auto: bool = False) -> None:
@@ -397,7 +497,7 @@ class Call:
             with LOCK:
                 if speech_seconds(audio, CONFIG.mic_rate) < MIN_SPEECH_S:
                     return ""
-            return stt.transcribe(audio)
+            return stt.transcribe(audio, language=self.session.language)
 
         text = await asyncio.to_thread(transcribe)
         stt_ms = round((time.perf_counter() - t_input) * 1000)
@@ -429,9 +529,9 @@ class Call:
         await self.send("transcript", text=text, language=lang)
         if is_goodbye(text):
             if self.custom:
-                line = custom_mod.FAREWELL["hinglish" if lang == "hinglish" else "english"]
+                line = custom_mod.FAREWELL[custom_mod.line_key(lang)]
                 await self.send("delta", text=line)
-                await self.play(await asyncio.to_thread(custom_speak, line, self.voice, self.speed))
+                await self.play(await asyncio.to_thread(custom_speak, line, self.voice, self.speed, self.session.language))
             else:
                 await self.send("delta", text=farewell(lang))
                 await self.play(self.clips(f"farewell:{lang}"))
@@ -493,8 +593,11 @@ class Call:
             elif kind in ("audio", "filler"):
                 filler_clips = None
                 if kind == "filler":
-                    filler_clips = (self.custom_filler(rest[0]) if self.custom
-                                    else self.clips(self.fillers.next(text, rest[0])))
+                    if self.custom:
+                        filler_clips = self.custom_filler(rest[0])
+                    else:  # an extra language's filler that isn't made yet is skipped rather than waited for
+                        key = self.fillers.next(text, rest[0])
+                        filler_clips = self.clips(key) if key in _cache else None
                     if not filler_clips:
                         continue  # a custom voice's fillers aren't made yet: stay quiet rather than wait
                 if first_audio_ms is None:
@@ -560,13 +663,19 @@ class Call:
                             department_label=departments.label(self.department), reason="upset")
 
     async def maybe_offer_handoff(self, caller_text: str, reply: str) -> None:
-        """Show "Talk to a person" once the caller asks for one or AirGenie offers one."""
-        if self.handoff_offered or not handoff.enabled():
+        """Show "Talk to a person" once AirGenie calls connect_to_person, or (fallback) the caller's words or the
+        reply match ASK_RE / OFFER_RE. connect_to_person(connect_now=true), the caller asking by voice in any
+        language, also rings the support team straight away, as if they had tapped the button."""
+        request, self.session.person_request = self.session.person_request, None
+        if not handoff.enabled():
             return
-        if handoff.ASK_RE.search(caller_text) or handoff.OFFER_RE.search(reply):
+        if not self.handoff_offered and (request or handoff.ASK_RE.search(caller_text) or handoff.OFFER_RE.search(reply)):
             self.handoff_offered = True
             await self.send("handoff_offer", available=True, department=self.department,
-                            department_label=departments.label(self.department))
+                            department_label=departments.label(self.department), voice=request == "connect")
+        if request == "connect" and self.transfer is None:
+            log(f"[{self.session.call_id}] caller asked for a person by voice: ringing the team")
+            await self.request_handoff()
 
     async def _try_send(self, kind: str, **payload) -> None:
         try:
@@ -882,12 +991,18 @@ async def ws_call(ws: WebSocket):
                 await call.start_custom(data)
             elif kind == "start":
                 call.session.elderly = bool(data.get("elderly"))
-                await call.send("ready", call_id=call.session.call_id, summaries=notify.channel())
+                lang = data.get("language") if languages.get(data.get("language")) else None
+                if lang:  # picked on the page: fixed for the whole call (agent/languages.py)
+                    call.session.set_language(lang)
+                    log(f"[{call.session.call_id}] language picked: {lang}")
+                    await asyncio.to_thread(prepare_greeting, lang)
+                    threading.Thread(target=prepare_language, args=(lang,), daemon=True).start()
+                await call.send("ready", call_id=call.session.call_id, summaries=notify.channel(), language=lang)
                 call.warm_llm()  # in the background, while the greeting plays
                 threading.Thread(target=warm_search, daemon=True).start()  # same: search models paged out when idle
-                await call.send("delta", text=GREETING)
+                await call.send("delta", text=greeting_line(lang))
                 await call.send("status", state="speaking")
-                await call.play(call.clips("greeting"))
+                await call.play(call.clips(f"greeting:{lang}" if lang else "greeting"))
                 await call.send("turn_done", timings=None, tools=[], model=None)
                 await call.send("status", state="idle")
                 await call.track()
@@ -950,8 +1065,10 @@ async def ws_console(ws: WebSocket):
     agent = console_mod.Agent(ws, first.get("name"))
     if isinstance(first.get("departments"), list):
         agent.on_duty = {d for d in first["departments"] if d in departments.DEPARTMENTS}
+    if isinstance(first.get("languages"), list):
+        agent.languages = {lang for lang in first["languages"] if languages.get(lang)}
     _hub.agents.add(agent)
-    log(f"[console] {agent.name} connected, on duty for {sorted(agent.on_duty)}")
+    log(f"[console] {agent.name} connected, on duty for {sorted(agent.on_duty)}, speaks {sorted(agent.languages)}")
     await agent.send("snapshot", **_hub.snapshot())
     await _hub.push_agents()
     try:
@@ -976,6 +1093,9 @@ async def ws_console(ws: WebSocket):
             kind = data.get("type")
             if kind == "duty" and isinstance(data.get("departments"), list):
                 agent.on_duty = {d for d in data["departments"] if d in departments.DEPARTMENTS}
+                await _hub.push_agents()
+            elif kind == "languages" and isinstance(data.get("languages"), list):
+                agent.languages = {lang for lang in data["languages"] if languages.get(lang)}
                 await _hub.push_agents()
             elif kind == "answer":
                 target = _hub.transfers.get(str(data.get("call_id")))
@@ -1034,5 +1154,9 @@ app.mount("/", StaticFiles(directory=ROOT / "web", html=True), name="web")
 if __name__ == "__main__":
     import uvicorn
 
-    # PORT must match where the tunnel forwards (ngrok http 8080 -> PORT=8080).
-    uvicorn.run(app, host="127.0.0.1", port=int(os.getenv("PORT", "8080")), ws_ping_interval=20, ws_ping_timeout=30)
+    # PORT must match where a tunnel forwards (ngrok http 8080 -> PORT=8080). For in-person demos without a tunnel,
+    # HOST=0.0.0.0 lets other devices on the same Wi-Fi/hotspot connect, and SSL_CERTFILE + SSL_KEYFILE serve HTTPS,
+    # which browsers require for the microphone anywhere but localhost (make a cert with scripts/make_local_cert.sh).
+    cert, key = os.getenv("SSL_CERTFILE") or None, os.getenv("SSL_KEYFILE") or None
+    uvicorn.run(app, host=os.getenv("HOST", "127.0.0.1"), port=int(os.getenv("PORT", "8080")),
+                ssl_certfile=cert, ssl_keyfile=key if cert else None, ws_ping_interval=20, ws_ping_timeout=30)

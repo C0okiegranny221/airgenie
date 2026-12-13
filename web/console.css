@@ -5,6 +5,15 @@
 .ops__me { display: flex; align-items: center; gap: var(--space-3); }
 .ops__name { font: inherit; font-weight: 700; padding: .3rem .6rem; border: 2px solid var(--paper); border-radius: 6px; background: transparent; color: var(--paper); width: 11rem; }
 .ops__name::placeholder { color: var(--on-black-soft); }
+.speaks { position: relative; }
+.speaks__btn { list-style: none; cursor: pointer; font-weight: 700; font-size: .85rem; padding: .3rem .6rem; border: 2px solid var(--paper); border-radius: 6px; color: var(--paper); max-width: 18rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.speaks__btn::-webkit-details-marker { display: none; }
+.speaks__btn::after { content: " ▾"; }
+.speaks__menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 20; display: grid; grid-template-columns: repeat(2, minmax(8rem, 1fr)); gap: var(--space-1) var(--space-3); margin: 0; padding: var(--space-3); min-width: 18rem; background: var(--paper); color: var(--ink); border: 2px solid var(--ink); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.18); }
+.speaks__menu legend { grid-column: 1 / -1; float: left; width: 100%; font-size: .8rem; color: var(--ink-soft); margin-bottom: var(--space-2); }
+.speaks__opt { display: flex; gap: .4rem; align-items: center; font-weight: 600; cursor: pointer; }
+.brief__english { display: grid; gap: var(--space-2); }
+.brief__english h4 { margin: 0; }
 .ops__conn { padding: .15rem .6rem; border-radius: 999px; font-weight: 700; font-size: .8rem; background: var(--live); color: var(--paper); }
 .ops__conn[data-state="on"] { background: var(--go); }
 .ops__conn[data-state="connecting"] { background: var(--yellow); color: var(--ink); }

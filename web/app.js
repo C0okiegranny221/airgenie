@@ -14,6 +14,7 @@
     waStatus: $("summary-wa-status"), waBody: $("summary-wa-body"), again: $("again"),
     liveStats: $("live-stats"),
     elderly: $("elderly"), repeat: $("repeat"), callbackInstead: $("callback-instead"),
+    langRow: $("lang-row"), language: $("call-language"),
     callback: $("callback"), callbackTeam: $("callback-team"), callbackPhone: $("callback-phone"),
     callbackWhen: $("callback-when"), callbackNo: $("callback-no"),
     console: $("try"), agentBanner: $("console-agent"), agentName: $("console-agent-name"),
@@ -54,6 +55,15 @@
   let pendingText = null, pendingMeta = null, dropAudio = false;
   let currentAgent = null, turnSentAt = 0, firstAudioAt = 0, firstDeltaAt = 0, heardTimes = [];
   let elderly = false, hasReply = false, callbackOpen = false;
+  // The language menu only shows when this server can take an extra language (/api/health lists them), so an
+  // older server still running behind these files never offers a choice it would ignore.
+  let languagesOn = false;
+  fetch("/api/health").then((r) => r.json()).then((h) => {
+    const offered = new Set(h.languages || []);
+    for (const o of els.language.options) if (o.value !== "auto" && !offered.has(o.value)) o.remove();
+    languagesOn = els.language.options.length > 1;
+    render();
+  }).catch(() => {});
   // Between sending a turn and its transcript coming back, anything that arrives still belongs to the previous turn
   // (the caller talked over it): its text stays in its own row and its timings aren't pinned to the new turn.
   let awaitingTranscript = false;
@@ -121,6 +131,10 @@
     els.repeat.hidden = !ws || !ready || !hasReply || inHandoff || !["idle", "speaking", "listening", "muted"].includes(state);
     els.elderly.setAttribute("aria-pressed", String(elderly));
     document.body.classList.toggle("is-elderly", elderly);
+    // The call's language (agent/languages.py) is fixed when the call starts: pick it before, not during.
+    // A custom demo agent has its own language, chosen on its card.
+    els.langRow.hidden = !!custom || !languagesOn;
+    els.language.disabled = mode !== "start";
   }
 
   function setElderly(on, tell) {
@@ -398,7 +412,7 @@
       if (pendingText) dropAudio = true;   // started from a sample question: skip the spoken greeting
       sock.send(JSON.stringify(custom
         ? { type: "start", elderly, agent: custom.id, voice: custom.voice, language: custom.language }
-        : { type: "start", elderly }));
+        : { type: "start", elderly, ...(els.language.value !== "auto" && { language: els.language.value }) }));
     };
     sock.onmessage = (e) => (typeof e.data === "string" ? onMessage(JSON.parse(e.data)) : onAudio(e.data));
     sock.onclose = () => {

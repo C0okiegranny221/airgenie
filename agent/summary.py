@@ -12,8 +12,8 @@ from config import CONFIG
 SUMMARY_SYSTEM = """You summarise a completed customer-service call between a caller and an IndiGo policy voice \
 assistant (a demo that answers from public policy documents). Use only what is in the transcript: do not add \
 policy facts, figures or outcomes that were not said or returned by a tool. If the agent could not answer \
-something, list it as unresolved. Write plainly for a human supervisor, in English, even if the call was in Hindi \
-or Hinglish (quote the caller's words in their original language where it helps)."""
+something, list it as unresolved. Write plainly for a human supervisor, in English, whatever language the call was \
+in (quote the caller's words in their original language where it helps)."""
 
 
 class QA(BaseModel):
@@ -107,13 +107,29 @@ class HandoffBrief(BaseModel):
     caller_sentiment: str = Field(description="e.g. 'neutral', 'frustrated → calmer'")
 
 
+class TurnInEnglish(BaseModel):
+    caller: str = Field(description="What the caller said in this turn, translated into English")
+    airgenie: str = Field(description="What the assistant replied in this turn, translated into English")
+
+
+class TranslatedHandoffBrief(HandoffBrief):
+    """For a call in an extra language (agent/languages.py): the same brief plus the conversation in English, so a
+    support rep who doesn't speak the caller's language can follow it. Same single call, no extra request."""
+    turns_in_english: list[TurnInEnglish] = Field(
+        description="Every turn of the transcript, in order, translated into plain English")
+
+
 def summarise_so_far(session: CallSession, effort: str = "low") -> dict | None:
     """A summary of the call up to now, without saving anything: used to brief a support rep at a handover,
-    where speed matters more than the end-of-call summary's detail (measured ~1.2 s vs ~2.5 s for the full one)."""
+    where speed matters more than the end-of-call summary's detail (measured ~1.2 s vs ~2.5 s for the full one).
+    A call in an extra language also gets its turns translated into English, in the same request."""
+    from agent import languages
+
     if not session.turns:
         return None
+    schema = TranslatedHandoffBrief if languages.get(session.language) else HandoffBrief
     r = structured.parse(SUMMARY_SYSTEM, f"<transcript>\n{_transcript_text(session)}\n</transcript>",
-                         HandoffBrief, effort=effort)
+                         schema, effort=effort)
     return r.output.model_dump() if r.output is not None else None
 
 

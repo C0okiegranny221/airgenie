@@ -1,11 +1,15 @@
 """Decide when the caller is ending the call."""
 import re
 
+from agent import languages
+
 GOODBYE_RE = re.compile(
     r"\b(bye|goodbye|good bye|that'?s all|that is all|that will be all|nothing else|no more questions|"
     r"i'?m done|we'?re done|end the call|hang up|"
     r"bas itna hi|bas itna|bas yahi|aur kuch nahi|kuch nahi chahiye|dhanyavaad|dhanyawad|dhanyavad|shukriya|alvida)\b"
-    r"|धन्यवाद|शुक्रिया|बस इतना",
+    r"|धन्यवाद|शुक्रिया|बस इतना"
+    # \b only around Latin-script phrases: Python doesn't count Indian vowel signs as word characters
+    + "".join(f"|\\b(?:{lang.goodbye})\\b" if lang.latin else f"|{lang.goodbye}" for lang in languages.EXTRA.values()),
     re.I,
 )
 QUESTION_WORDS = re.compile(

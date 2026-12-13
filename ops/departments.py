@@ -8,6 +8,8 @@ A call with no signal at all goes to Booking changes, the general desk; an agent
 """
 import re
 
+from agent import languages
+
 DEPARTMENTS = {
     "refunds": {"en": "Refunds", "hi": "रिफंड"},
     "baggage": {"en": "Baggage", "hi": "बैगेज"},
@@ -28,6 +30,8 @@ KEYWORDS = {
                           r"elderly|senior|old (man|woman|lady|parents?|mother|father)|medical|oxygen|stretcher|"
                           r"unaccompanied|व्हील|सहायता|सीढ़ी|बुज़ुर्ग|गर्भवती",
 }
+# The extra call languages' topic words (agent/languages.py), so their calls route too.
+KEYWORDS = {d: "|".join([p, *languages.TOPICS.get(d, {}).values()]) for d, p in KEYWORDS.items()}
 _COMPILED = {d: re.compile(p, re.I) for d, p in KEYWORDS.items()}
 
 TOOL_DEPARTMENT = {

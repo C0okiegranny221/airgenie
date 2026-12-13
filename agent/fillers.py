@@ -7,6 +7,7 @@ Hindi lines use feminine first person: AirGenie speaks as a woman (see the promp
 """
 import re
 
+from agent import languages
 from ops.departments import _COMPILED as TOPIC_RE
 
 LINES = {
@@ -35,6 +36,10 @@ LINES = {
         "hinglish": ["एक सेकंड, मैं चेक करती हूँ।", "जी, बस एक पल।", "मैं अभी देखती हूँ।"],
     },
 }
+for _lang, _extra in languages.EXTRA.items():  # Spanish, French, Italian, Portuguese (agent/languages.py)
+    for _topic, _lines in _extra.fillers.items():
+        LINES[_topic][_lang] = _lines
+
 # A PNR in the words means a booking lookup is coming, whatever else is asked.
 PNR_RE = re.compile(r"\bpnr\b|पीएनआर|पी एन आर|(?<![a-z0-9])(?=[a-z]*\d)(?=\d*[a-z])[a-z0-9]{6}(?![a-z0-9])", re.I)
 TOPIC_ORDER = ["special_assistance", "refunds", "baggage", "booking_changes"]  # first match wins
@@ -46,10 +51,12 @@ def topic(text: str) -> str:
     return next((t for t in TOPIC_ORDER if TOPIC_RE[t].search(text)), "general")
 
 
-def keys() -> list[tuple[str, str]]:
-    """(cache key, line) for every filler, for the start-up cache."""
+def keys(langs: tuple[str, ...] = ("english", "hinglish")) -> list[tuple[str, str]]:
+    """(cache key, line) for every filler in these languages. English and Hinglish go in the start-up cache; an extra
+    language's fillers are made when the first call in it starts."""
     return [(f"filler:{t}:{lang}:{i}", line)
-            for t, by_lang in LINES.items() for lang, lines in by_lang.items() for i, line in enumerate(lines)]
+            for t, by_lang in LINES.items() for lang, lines in by_lang.items() if lang in langs
+            for i, line in enumerate(lines)]
 
 
 class Picker:

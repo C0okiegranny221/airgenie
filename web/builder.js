@@ -49,6 +49,16 @@
     return { wrap, group };
   }
 
+  /** The card's language menu (English, Hindi, Hinglish and the extra call languages the server offers). */
+  function languageMenu(options) {
+    const group = el("select", null, "agent__select");
+    group.setAttribute("aria-label", "Language");
+    options.forEach((o) => { const opt = new Option(o.label, o.id); opt.lang = o.code || "en"; group.appendChild(opt); });
+    const wrap = el("label", null, "agent__choice");
+    wrap.append(el("span", "Language", "agent__label"), group);
+    return { wrap, group, value: () => group.value, option: () => options[group.selectedIndex] || options[0] };
+  }
+
   function showCard(id, p) {
     stopPreview();
     const card = els.card;
@@ -76,7 +86,9 @@
 
     const controls = el("div", null, "agent__controls");
     const voice = choice("Voice", [["female", `Female (${p.names.female[0]})`], ["male", `Male (${p.names.male[0]})`]], "female");
-    const lang = choice("Language", [["english", "English"], ["hindi", "हिंदी"], ["hinglish", "Hinglish"]], "english");
+    const lang = languageMenu(p.language_options || [{ id: "english", label: "English", code: "en" },
+      { id: "hindi", label: "हिंदी (Hindi)", code: "hi" }, { id: "hinglish", label: "Hinglish", code: "hi" }]);
+    const voiceNote = el("p", "", "agent__note");
     const greetBox = el("div", null, "agent__greeting");
     const greet = el("p", null, "agent__greeting-text");
     const hear = el("button", null, "agent__hear"); hear.type = "button";
@@ -90,7 +102,8 @@
     };
     hear.addEventListener("click", () => {
       if (previewAudio) { stopPreview(); setHear("idle"); return; }
-      const params = new URLSearchParams({ voice: voice.group.value(), language: lang.group.value() });
+      if (!p.greetings[voice.group.value()][lang.value()]) return;   // still being prepared
+      const params = new URLSearchParams({ voice: voice.group.value(), language: lang.value() });
       const audio = new Audio(`/api/agents/${encodeURIComponent(id)}/preview?${params}`);
       previewAudio = audio; setHear("loading");
       audio.addEventListener("playing", () => { if (previewAudio === audio) setHear("playing"); });
@@ -102,27 +115,42 @@
       });
       audio.play().catch(() => {});
     });
+    let asking = null;   // the language whose greeting is being fetched
     const showGreeting = () => {
       stopPreview(); setHear("idle");
-      const v = voice.group.value(), l = lang.group.value();
-      greet.lang = l === "english" ? "en" : "hi";
-      greet.textContent = `“${p.greetings[v][l]}”`;   // exactly as it will be spoken
+      const v = voice.group.value(), l = lang.value(), opt = lang.option();
+      greet.lang = opt.code || "en";
+      voiceNote.textContent = opt.one_voice ? "This language has one voice: the choice changes the agent's name and how it speaks of itself." : "";
+      const text = p.greetings[v][l];
+      start.disabled = hear.disabled = !text;
+      if (text) { greet.textContent = `“${text}”`; return; }   // exactly as it will be spoken
+      // A generated agent's first time in this language: the server writes its greeting (one small LLM call).
+      greet.textContent = "Preparing the greeting in this language…";
+      if (asking === l) return;
+      asking = l;
+      fetch(`/api/agents/${encodeURIComponent(id)}/greeting?language=${encodeURIComponent(l)}`)
+        .then((r) => r.json().then((j) => ({ ok: r.ok, j })))
+        .then(({ ok, j }) => {
+          if (!ok) throw new Error(j.error || "failed");
+          Object.entries(j.greetings).forEach(([vv, t]) => { p.greetings[vv][l] = t; });
+        })
+        .catch((e) => setStatus(e.message && e.message !== "failed" ? e.message : "Couldn't prepare that language just now. Try again.", "error"))
+        .finally(() => { asking = null; if (lang.value() === l) showGreeting(); });
     };
+    const start = el("button", null, "plate plate--go plate--small agent__start"); start.type = "button";
     voice.group.addEventListener("change", showGreeting);
     lang.group.addEventListener("change", showGreeting);
-    showGreeting();
-
-    const start = el("button", null, "plate plate--go plate--small agent__start"); start.type = "button";
     start.innerHTML = '<svg aria-hidden="true"><use href="#i-phone"/></svg><span class="plate__label"><span lang="hi">डेमो कॉल शुरू करें</span><span>Start demo call</span></span>';
     start.addEventListener("click", () => {
       if (!window.AirGenieCall) return;
       stopPreview(); setHear("idle");
       const v = voice.group.value();
-      window.AirGenieCall.startCustom({ id, voice: v, language: lang.group.value(), name: p.names[v][0],
+      window.AirGenieCall.startCustom({ id, voice: v, language: lang.value(), name: p.names[v][0],
                                         business: p.business, tryLines: p.try_saying || [] });
     });
     controls.append(voice.wrap, lang.wrap, start);
-    card.append(greetBox, controls);
+    card.append(greetBox, controls, voiceNote);
+    showGreeting();
     card.hidden = false;
     card.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }

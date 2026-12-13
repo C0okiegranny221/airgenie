@@ -46,15 +46,21 @@ class CallSession:
     # Reply language for the whole call (english | hinglish): decided by the caller's first real turn, then fixed,
     # so the agent doesn't flip between Hindi and English mid-call. turn_language is what this turn's words look
     # like (retrieval uses it: the reranker is English-only).
+    # An extra language picked on the page (agent/languages.py: spanish, french, italian, portuguese) is fixed from the
+    # start of the call by set_language, and is then also every turn's language.
     language: str = "english"
     language_locked: bool = False
     turn_language: str = "english"
+    language_picked: bool = False
     elderly: bool = False  # elderly mode: slower, simpler replies (agent/caller_mode.py)
     # Mood (agent/sentiment.py): this turn's score, how many turns sounded upset, and whether the call escalated
     # (sticky: offered a person, flagged on the console).
     mood_score: int = 0
     upset_turns: int = 0
     escalated: bool = False
+    # Set by the connect_to_person tool during a turn, read by the server after it: "offer" shows the "Talk to a
+    # person" button, "connect" rings the support team at once (the caller asked by voice). Any language.
+    person_request: str | None = None
     looked_up_pnrs: set = field(default_factory=set)
     _passage_msgs: list = field(default_factory=list)  # (index in api_messages, chunk ids it carries)
     _pending: dict | None = None
@@ -97,11 +103,18 @@ class CallSession:
         Hindi, or three or more words. A bare "hello" or "hi" doesn't decide, so the next turn still can."""
         from agent import language
 
+        if self.language_picked:
+            return self.language
         self.turn_language = language.detect(text)
         if not self.language_locked:
             self.language = self.turn_language
             self.language_locked = self.turn_language == "hinglish" or len(text.split()) >= 3
         return self.language
+
+    def set_language(self, lang: str) -> None:
+        """Fix the call's language from the page's picker (an extra language), before the first turn."""
+        self.language = self.turn_language = lang
+        self.language_locked = self.language_picked = True
 
     def _prune_passages(self) -> None:
         keep = self._passage_msgs[-KEEP_PASSAGE_TURNS:] if KEEP_PASSAGE_TURNS else []

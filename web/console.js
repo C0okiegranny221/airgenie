@@ -14,12 +14,16 @@
   let ws = null, retry = 0, ctx = null, live = null, liveId = null, liveTimer = null, muted = false;
   const S = { departments: [], transfers: new Map(), calls: new Map(), tickets: new Map(), records: new Map(), agents: {} };
   let duty = new Set(JSON.parse(store.get("ag-duty", "null") || "null") || ["refunds", "baggage", "booking_changes", "special_assistance"]);
+  // Extra call languages this agent speaks (agent/languages.py; English and Hindi go without saying). A waiting caller
+  // in one of them alerts these agents at once, and everyone else after SPEAKER_FIRST_MS unless nobody speaks it.
+  let speaks = new Set(JSON.parse(store.get("ag-speaks", "null") || "null") || []);
+  const SPEAKER_FIRST_MS = 15000;
 
   const els = { name: $("me-name"), conn: $("conn"), keyForm: $("key-form"), keyInput: $("key-input"), board: $("board"),
     tabs: $("tabs"), panel: $("panel"), title: $("panel-title"), duty: $("duty"), dutyEn: $("duty-en"),
     queue: $("queue"), calls: $("calls"), tickets: $("tickets"), records: $("records"), reset: $("reset"),
     live: $("live"), liveBrief: $("live-brief"), liveTimer: $("live-timer"), mute: $("mute"), muteHi: $("mute-hi"),
-    muteEn: $("mute-en"), end: $("end") };
+    muteEn: $("mute-en"), end: $("end"), speaksBtn: $("speaks-btn"), speaksMenu: $("speaks-menu") };
   els.name.value = store.get("ag-name", "");
 
   /* ---------- small helpers ---------- */
@@ -33,7 +37,10 @@
       : new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short" });
   }
   const deptName = (id) => (S.departments.find((d) => d.id === id) || { en: id }).en;
-  const langName = (l) => (l === "hinglish" ? "Hindi / Hinglish" : "English");
+  const LANG_NAMES = { hinglish: "Hindi / Hinglish", spanish: "Spanish", french: "French", italian: "Italian",
+                      portuguese: "Portuguese (BR)", kannada: "Kannada", gujarati: "Gujarati", malayalam: "Malayalam",
+                      marathi: "Marathi", punjabi: "Punjabi", urdu: "Urdu" };
+  const langName = (l) => LANG_NAMES[l] || "English";
   function tag(text, kind) { return el("span", text, `tag tag--${kind}`); }
 
   /* ---------- connection ---------- */
@@ -43,7 +50,7 @@
     setConn("connecting", "Connecting…");
     const sock = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/console`);
     ws = sock; sock.binaryType = "arraybuffer";
-    sock.onopen = () => sock.send(JSON.stringify({ type: "hello", key, name: els.name.value.trim() || "Agent", departments: [...duty] }));
+    sock.onopen = () => sock.send(JSON.stringify({ type: "hello", key, name: els.name.value.trim() || "Agent", departments: [...duty], languages: [...speaks] }));
     sock.onmessage = (e) => (typeof e.data === "string" ? onMessage(JSON.parse(e.data)) : live && live.play(e.data));
     sock.onclose = () => {
       if (ws !== sock) return;
@@ -77,7 +84,7 @@
       case "transfer": {
         const isNew = !S.transfers.has(m.call_id) || S.transfers.get(m.call_id).department !== m.department;
         S.transfers.set(m.call_id, m);
-        if (isNew && m.status === "ringing" && duty.has(m.department)) alertRing(m);
+        if (isNew && m.status === "ringing" && duty.has(m.department)) alertWhenMine(m);
         if (liveId === m.call_id) renderLiveBrief(m);
         break;
       }
@@ -130,7 +137,7 @@
   function briefBlock(b, opts = {}) {
     const box = el("div", null, "brief");
     const meta = el("p", null, "brief__meta");
-    meta.append(el("span", langName(b.language)));
+    meta.append(el("span", b.language_name || langName(b.language)));
     if (b.elderly) meta.append(tag("Elderly mode: speak slowly", "warn"));
     if (b.escalated) meta.append(tag("Upset caller: acknowledge it first", "live"));
     box.appendChild(meta);
@@ -151,6 +158,14 @@
           const ul = el("ul"); items.forEach((t) => ul.appendChild(el("li", t))); d.appendChild(ul); box.appendChild(d);
         });
       if (s.sentiment) box.appendChild(el("p", `Mood: ${s.sentiment}`, "brief__mood"));
+      if ((s.in_english || []).length) {   // a call in another language, translated with the summary
+        const d = el("div", null, "brief__english"); d.appendChild(el("h4", "The conversation in English"));
+        const ol = el("ol", null, "brief__turns");
+        s.in_english.forEach((t) => {
+          const li = el("li"); li.append(el("b", "Caller"), el("span", t.caller), el("b", "AirGenie"), el("span", t.airgenie)); ol.appendChild(li);
+        });
+        d.appendChild(ol); box.appendChild(d);
+      }
     } else if (opts.turns !== false && (b.turns || []).length) {
       if (opts.pending) box.appendChild(el("p", "Summary of the call so far is on its way…", "brief__pending"));
       const ol = el("ol", null, "brief__turns");
@@ -188,6 +203,7 @@
       head.append(title, timer);
       li.appendChild(head);
       li.appendChild(el("p", `Routed here: ${t.why}`, "card__why"));
+      if (t.speakers !== null && t.speakers !== undefined) li.appendChild(languageNote(t));
       li.appendChild(briefBlock(t.briefing, { pending: !t.briefing.summary }));
       const actions = el("div", null, "card__actions");
       if (t.status === "ringing") {
@@ -312,6 +328,37 @@
   }
   setInterval(tick, 1000);
   setInterval(() => { if (S.departments.length) renderTickets(); }, 60000);  // refresh "x min ago"
+
+  /* ---------- callers in other languages ---------- */
+  function languageNote(t) {
+    const p = el("p", null, "brief__meta");
+    p.append(tag(`Caller speaks ${t.language_name}`, "plain"));
+    if (speaks.has(t.language)) p.append(tag("You speak it", "go"));
+    else if (t.speakers > 0) p.append(el("span", `${t.speakers} ${t.speakers === 1 ? "agent" : "agents"} on duty here ${t.speakers === 1 ? "speaks" : "speak"} it; they're alerted first`));
+    else p.append(tag(`No ${t.language_name} speaker on duty: use the English version below`, "warn"));
+    return p;
+  }
+
+  /** A caller in another language alerts the agents who speak it at once, everyone else a little later. */
+  function alertWhenMine(t) {
+    if (t.speakers === null || t.speakers === undefined || speaks.has(t.language) || !t.speakers) return alertRing(t);
+    setTimeout(() => {
+      const now = S.transfers.get(t.call_id);
+      if (now && now.status === "ringing" && duty.has(now.department)) alertRing(now);
+    }, SPEAKER_FIRST_MS);
+  }
+
+  function renderSpeaks() {
+    els.speaksMenu.querySelectorAll("input").forEach((i) => { i.checked = speaks.has(i.value); });
+    const names = [...els.speaksMenu.querySelectorAll("input:checked")].map((i) => i.parentElement.textContent.trim());
+    els.speaksBtn.textContent = `I speak: ${["English", "Hindi", ...names].join(", ")}`;
+  }
+  els.speaksMenu.addEventListener("change", () => {
+    speaks = new Set([...els.speaksMenu.querySelectorAll("input:checked")].map((i) => i.value));
+    store.set("ag-speaks", JSON.stringify([...speaks]));
+    send({ type: "languages", languages: [...speaks] }); renderSpeaks(); renderAll();
+  });
+  renderSpeaks();
 
   /* ---------- ringing alert ---------- */
   function alertRing(t) {

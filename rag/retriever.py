@@ -10,6 +10,7 @@ from functools import lru_cache
 
 import lancedb
 
+from agent import languages
 from config import CONFIG
 from rag.embed import embed_query, rerank_scores
 
@@ -101,10 +102,14 @@ def retrieve(
 
     vector_hits = _rows(table.search(embed_query(query).tolist(), query_type="vector"), where, CONFIG.candidates, "_distance")
     t1 = time.perf_counter()
-    try:
-        keyword_hits = _rows(table.search(query, query_type="fts"), where, CONFIG.candidates, "_score")
-    except Exception:
-        keyword_hits = []  # e.g. a query of only stop words
+    # The keyword index is English: for an extra language (agent/languages.py) it only adds noise, and vector-only
+    # search found the right passage for 82-100% of Spanish/French/Italian/Portuguese questions (hybrid: 55-91%).
+    keyword_hits = []
+    if not languages.get(language):
+        try:
+            keyword_hits = _rows(table.search(query, query_type="fts"), where, CONFIG.candidates, "_score")
+        except Exception:
+            keyword_hits = []  # e.g. a query of only stop words
     t2 = time.perf_counter()
 
     # Reciprocal-rank fusion of the two result lists.

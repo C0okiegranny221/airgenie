@@ -141,6 +141,37 @@ TOOL_SCHEMAS.append({
         "additionalProperties": False,
     },
 })
+TOOL_SCHEMAS.append({
+    "name": "search_policies",
+    "description": "Search the IndiGo/DGCA policy documents in English. Only for Kannada, Gujarati, Malayalam, Marathi, "
+                   "Punjabi or Urdu calls, when the passages already given don't answer the question and no other tool "
+                   "does: their passages were found from the caller's own words. Returns the best matching passages.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "question": {"type": "string", "description": "The caller's question, written in English."},
+        },
+        "required": ["question"],
+        "additionalProperties": False,
+    },
+})
+TOOL_SCHEMAS.append({
+    "name": "connect_to_person",
+    "description": "Bring in a person from the AirGenie support team, in any call language. connect_now=true when the "
+                   "caller asks to talk to a person, an agent, a human or customer care (in any words or language): "
+                   "the support team is rung right after your reply. connect_now=false when you offer a person "
+                   "because they need something you can't do: the \"Talk to a person\" button appears on their "
+                   "screen. Call it before you say anything about a person or the button.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "connect_now": {"type": "boolean", "description": "True if the caller asked for a person; false to offer one."},
+            "reason": {"type": "string", "description": "A few English words on why, e.g. 'wants to change flight date'."},
+        },
+        "required": ["connect_now", "reason"],
+        "additionalProperties": False,
+    },
+})
 TOOL_SCHEMAS.extend(_actions.SCHEMAS)  # self-service changes AirGenie may make on its own (ops/records.py)
 for _tool in TOOL_SCHEMAS:
     _tool["strict"] = True
@@ -314,27 +345,126 @@ def normalize_pnr(text: str) -> str:
     return pnr[3:] if pnr.startswith("PNR") and len(pnr) == 9 else pnr
 
 
-def find_booking_in_speech(texts: list[str]) -> tuple[str, str] | None:
-    """(pnr, last_name) when the caller's words contain a demo PNR and one of that booking's passengers'
-    last names, e.g. "my PNR is M4D 8RT, last name Sharma" or "PNR P5V1CJ hai, naam Das". Speech recognition
-    splits PNRs ("M4D 8 RT") and spells digits ("m four d eight r t"), so both are matched with spaces
-    removed. Same rule as get_booking: no last name, no booking."""
+# Digit words in the extra call languages (agent/languages.py), for spoken PNRs ("K, siete, Q, dos, P, X").
+_FOREIGN_DIGIT_WORDS = {
+    **dict.fromkeys(["cero", "zéro", "zero"], "0"), **dict.fromkeys(["uno", "un", "une", "um", "uma"], "1"),
+    **dict.fromkeys(["dos", "deux", "due", "dois", "duas"], "2"), **dict.fromkeys(["tres", "trois", "tre", "três"], "3"),
+    **dict.fromkeys(["cuatro", "quatre", "quattro", "quatro"], "4"), **dict.fromkeys(["cinco", "cinq", "cinque"], "5"),
+    **dict.fromkeys(["seis", "six", "sei"], "6"), **dict.fromkeys(["siete", "sept", "sette", "sete"], "7"),
+    **dict.fromkeys(["ocho", "huit", "otto", "oito"], "8"), **dict.fromkeys(["nueve", "neuf", "nove"], "9"),
+}
+
+
+def _symbol_runs(text: str) -> list[str]:
+    """Runs of consecutive PNR symbols in a transcript: single letters, digits, digit words (English and the extra
+    languages) and short letter+digit groups ("K7Q", "2PX"); any other word ends a run. "PNR" glued on is dropped."""
     import re
 
+    runs, cur = [], ""
+    for tok in re.findall(r"[^\W\d_]+|\d", text.lower()) + [" "]:
+        if tok.isdigit() or len(tok) == 1 and tok.isalpha():
+            cur += tok.upper()
+        elif (d := _DIGIT_WORDS.get(tok) or _FOREIGN_DIGIT_WORDS.get(tok)) and tok != "oh":
+            cur += d
+        else:
+            if cur:
+                runs.append(cur)
+            cur = ""
+    return runs
+
+
+def _one_off(a: str, b: str) -> bool:
+    """True when a and b differ by at most one wrong, missing or extra symbol."""
+    if abs(len(a) - len(b)) > 1:
+        return False
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1] <= 1
+
+
+def _says_last_name(joined: str, last_name: str) -> bool:
+    import re
+
+    if re.search(rf"\b{re.escape(last_name)}\b", joined, re.I):
+        return True
+    # Spelled differently by speech recognition ("Kureshi", "कुरैशी", "Meta"): match by sound, but only for names
+    # with 3+ consonant sounds. Short skeletons ("Vr" for Iyer) also match common words ("aur"); those are left to
+    # the model's get_booking call, which passes only the name.
+    # Or written nearly the same way (60%+ alike, as in language_eval's PNR test): "Meta" for Mehta, "Cureci" for
+    # Qureshi, as Whisper writes them in Spanish or Portuguese.
+    import difflib
+
+    sound = name_sound(last_name)
+    words = re.findall(r"[A-Za-z\u00C0-\u017F\u0900-\u097F]+", joined)
+    if len(sound.lstrip("V")) >= 3 and any(name_sound(w) == sound for w in words):
+        return True
+    return any(len(w) >= 3 and difflib.SequenceMatcher(None, w.lower(), last_name.lower()).ratio() >= 0.6 for w in words)
+
+
+def connect_to_person(connect_now: bool, reason: str, session=None) -> dict:
+    """Ask the server to show the "Talk to a person" button or ring the support team after this turn (session flag;
+    server.Call.maybe_offer_handoff acts on it). Language-independent, unlike matching the reply's wording."""
+    if session is not None:
+        if connect_now or session.person_request != "connect":
+            session.person_request = "connect" if connect_now else "offer"
+    if connect_now:
+        return {"done": True, "connecting": True,
+                "say": "Say only one short sentence, in the caller's language, that you are connecting them now. A "
+                       "hold message plays right after your reply and the team is rung; don't mention a button."}
+    return {"done": True, "button_shown": True,
+            "say": "Tell the caller, in their language, that a \"Talk to a person\" button is now on their screen and "
+                   "they can tap it to reach the support team, or just ask to be connected."}
+
+
+def search_policies(question: str) -> dict:
+    """English search for an Indian-language call (the model writes the question in English): the keyword and vector
+    index plus the English reranker, as for an English caller. Stands in for a local translation model."""
+    from rag.retriever import retrieve
+    from agent.pipeline import CONTACT_RE
+
+    r = retrieve(question, language="english")
+    return {"passages": [{"source": f"{c.title} › {c.section}", "page": c.page,
+                          "text": CONTACT_RE.sub("[contact details removed]", c.text)} for c in r.chunks]}
+
+
+def find_booking_in_speech(texts: list[str], language: str | None = None) -> tuple[str, str] | None:
+    """(pnr, last_name) when the caller's words contain a demo PNR and one of that booking's passengers'
+    last names, e.g. "my PNR is M4D 8RT, last name Sharma" or "PNR P5V1CJ hai, naam Das". Speech recognition
+    splits PNRs ("M4D 8 RT") and spells digits ("m four d eight r t", "K, siete, Q, dos"), so both are matched with
+    spaces removed. Same rule as get_booking: no last name, no booking.
+    One symbol off (misheard, missing or extra: "Z-9-S-3-L-W") is accepted only when the last name also matches,
+    the rule that recovered 18 of 20 European test PNRs without ever finding a wrong booking
+    (language_eval/REPORT.md).
+    language: the call's language; for an Indian one (agent/languages.py) the native-script transcript is read too
+    (rag/pnr_speech.py: "ಕೆ, ಏಳು, ಕ್ಯೂ..." -> K7Q...)."""
+    import re
+
+    from agent import languages
+    from rag import pnr_speech
+
+    extra = languages.get(language)
+    native = extra.code if extra and extra.stt == "conformer" else None
     joined = " ".join(texts)
-    compact = {re.sub(r"[^A-Z0-9]", "", joined.upper()), normalize_pnr(joined)}
-    for pnr, b in _load_bookings().items():
-        if any(pnr in c for c in compact):
-            for p in b["passengers"]:
-                if re.search(rf"\b{re.escape(p['last_name'])}\b", joined, re.I):
-                    return pnr, p["last_name"]
-                # Spelled differently by speech recognition ("Kureshi", "कुरैशी"): match by sound, but only for
-                # names with 3+ consonant sounds. Short skeletons ("Vr" for Iyer) also match common words
-                # ("aur"); those are left to the model's get_booking call, which passes only the name.
-                sound = name_sound(p["last_name"])
-                if len(sound.lstrip("V")) >= 3 and any(
-                        name_sound(w) == sound for w in re.findall(r"[A-Za-z\u0900-\u097F]+", joined)):
-                    return pnr, p["last_name"]
+    runs = _symbol_runs(joined) + (pnr_speech.runs(joined, native) if native else [])
+    runs += [r[3:] for r in runs if r.startswith("PNR")]
+    compact = {re.sub(r"[^A-Z0-9]", "", joined.upper()), normalize_pnr(joined), *runs}
+    bookings = _load_bookings()
+    for exact in (True, False):
+        for pnr, b in bookings.items():
+            if exact:
+                hit = any(pnr in c for c in compact)
+            else:  # one off, within a run of symbols of about a PNR's length
+                hit = any(_one_off(r[j:j + n], pnr) for r in runs for n in (5, 6, 7)
+                          for j in range(max(1, len(r) - n + 1)) if len(r[j:j + n]) == n)
+            if hit:
+                for p in b["passengers"]:
+                    if _says_last_name(joined, p["last_name"]) or (
+                            native and pnr_speech.says_last_name(joined, native, p["last_name"])):
+                        return pnr, p["last_name"]
     return None
 
 
@@ -496,7 +626,9 @@ TOOLS = {
     "get_denied_boarding_compensation": get_denied_boarding_compensation,
     "get_cancellation_compensation": get_cancellation_compensation,
     "get_downgrade_reimbursement": get_downgrade_reimbursement,
+    "search_policies": search_policies,
     **_actions.ACTIONS,
+    "connect_to_person": connect_to_person,
 }
 _SCHEMA_BY_NAME = {t["name"]: t["input_schema"] for t in TOOL_SCHEMAS}
 _JSON_TYPES = {"string": str, "number": (int, float), "null": type(None), "boolean": bool}
@@ -531,7 +663,7 @@ def run_tool(name: str, args: dict, session=None) -> tuple[str, bool]:
         return json.dumps({"error": error}), True
     try:
         fn = TOOLS[name]
-        out = fn(**args, session=session) if name in _actions.ACTIONS else fn(**args)
+        out = fn(**args, session=session) if name in _actions.ACTIONS or name == "connect_to_person" else fn(**args)
         # Compact JSON: every tool result is resent with the history on each later request.
         return json.dumps(out, ensure_ascii=False, separators=(",", ":")), False
     except Exception as e:  # a tool bug should not crash the call

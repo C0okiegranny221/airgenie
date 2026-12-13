@@ -27,6 +27,7 @@ import secrets
 from functools import lru_cache
 from urllib.parse import quote
 
+from agent import languages
 from ops import departments
 
 RING_TIMEOUT_S = 45
@@ -37,12 +38,16 @@ ASK_RE = re.compile(
     r"supervisor|manager|support|helpline|customer (care|service|support)|call ?centre|call ?center|transfer|"
     r"connect me|speak to|talk to)\b"
     r"|\b(insaan|aadmi|kisi se|baat karni|baat karna|baat karwa|baat kara|team se|support se)\b"
-    r"|एजेंट|कस्टमर|सपोर्ट|किसी से|बात करनी|बात करा|इंसान",
+    r"|एजेंट|कस्टमर|सपोर्ट|किसी से|बात करनी|बात करा|इंसान"
+    # the extra call languages' own phrases (agent/languages.py)
+    + "".join(f"|\\b(?:{l.ask})\\b" if l.latin else f"|{l.ask}" for l in languages.EXTRA.values() if l.ask),
     re.I)
 # AirGenie offering one. The system prompt makes it name the button ("Talk to a person"), in English or, in a
 # Hinglish reply, in Devanagari, so these phrases are what it actually says.
 OFFER_RE = re.compile(
     r"talk to a person|connect you (to|with)|customer service agent|support team"
+    # the extra call languages' "support team" and button name (agent/languages.py; the prompt names the button)
+    + "".join(f"|{alt}" for l in languages.EXTRA.values() for alt in (l.support_team, l.button) if alt) +
     r"|टॉक टू ए पर्सन|पर्सन बटन|सपोर्ट टीम|एजेंट से|कस्टमर सर्विस|कस्टमर सपोर्ट|कनेक्ट कर",
     re.I)
 
@@ -64,6 +69,11 @@ LINES = {
                         "hinglish": "हो गया। आपका कॉलबैक बुक हो गया है, और टीम के पास इस कॉल की जानकारी पहुँच गई है। "
                                     "क्या मैं और कुछ मदद कर सकती हूँ?"},
 }
+
+
+for _lang, _extra in languages.EXTRA.items():  # Spanish, French, Italian, Portuguese (agent/languages.py)
+    for _kind, _line in _extra.handoff.items():
+        LINES[_kind][_lang] = _line
 
 
 def public_url() -> str:
@@ -106,7 +116,7 @@ def briefing(session, link: str, summary: dict | None = None, summary_pending: b
     from html import escape as h
 
     lines = [f"📞 <b>{h(departments.label(department)) + ': a' if department else 'A'} caller wants to talk to a person</b>",
-             f"Call {h(session.call_id)} · speaks {h(session.language)}"
+             f"Call {h(session.call_id)} · speaks {h(languages.english_name(session.language))}"
              + (" · 👴 <b>elderly mode: speak slowly</b>" if getattr(session, "elderly", False) else "")
              + (" · 😟 <b>caller is upset: start by acknowledging it</b>" if getattr(session, "escalated", False) else "")]
     if link:
@@ -123,6 +133,10 @@ def briefing(session, link: str, summary: dict | None = None, summary_pending: b
         if summary.get("follow_up_actions"):
             lines += ["", "<b>Next steps</b>"] + [f"• {h(a)}" for a in summary["follow_up_actions"][:3]]
         lines += ["", f"<b>Sentiment</b>: {h(str(summary.get('caller_sentiment', '-')))}"]
+        if summary.get("turns_in_english"):
+            lines += ["", "<b>The conversation in English</b>"]
+            for t in summary["turns_in_english"][-3:]:
+                lines += [f"• Caller: {h(t['caller'][:200])}", f"  AirGenie: {h(t['airgenie'][:200])}"]
     elif summary_pending:
         lines += ["", "<i>⏳ Summary of the call so far (what was asked, next steps, sentiment) is on its way…</i>"]
     if session.turns and not summary:
@@ -141,12 +155,16 @@ def summary_data(summary: dict | None) -> dict | None:
     return {"narrative": summary.get("narrative_summary", ""),
             "asked": [{"q": qa["question"], "a": qa["answer_given"]} for qa in summary.get("qa", [])[:4]],
             "unresolved": summary.get("unresolved", [])[:3], "next_steps": summary.get("follow_up_actions", [])[:3],
-            "sentiment": summary.get("caller_sentiment", "")}
+            "sentiment": summary.get("caller_sentiment", ""),
+            # an extra-language call's conversation in English (agent/summary.TranslatedHandoffBrief), last 4 turns
+            "in_english": [{"caller": t["caller"][:300], "airgenie": t["airgenie"][:300]}
+                           for t in summary.get("turns_in_english", [])[-4:]]}
 
 
 def briefing_data(session, summary: dict | None = None) -> dict:
     """The same facts for the console."""
-    return {"call_id": session.call_id, "language": session.language, "elderly": getattr(session, "elderly", False),
+    return {"call_id": session.call_id, "language": session.language,
+            "language_name": languages.english_name(session.language), "elderly": getattr(session, "elderly", False),
             "escalated": getattr(session, "escalated", False),
             "details": _facts(session),
             "turns": [{"caller": t["user_text"][:300], "airgenie": t["assistant_text"][:300]} for t in session.turns[-4:]],

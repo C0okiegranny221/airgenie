@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#F2C200">
 <link rel="preload" href="/fonts/anek-latin-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%23F2C200'/%3E%3Crect x='2' y='2' width='28' height='28' rx='3' fill='none' stroke='%23111' stroke-width='2.5'/%3E%3Ctext x='16' y='22.5' font-family='Arial' font-weight='900' font-size='16' text-anchor='middle' fill='%23111'%3EAG%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="/styles.css?v=5">
+<link rel="stylesheet" href="/styles.css?v=7">
 </head>
 <body>
 
@@ -58,6 +58,25 @@
       <div class="signal" id="signal" data-state="offline" role="status" aria-live="polite">
         <svg class="signal__glyph" aria-hidden="true"><use href="#i-phone"/></svg>
         <span class="signal__text"><span lang="hi" id="signal-hi">लाइन खाली है</span><span id="signal-en">Line free. Start a call.</span></span>
+      </div>
+
+      <div class="type lang" id="lang-row" hidden>
+        <label class="type__label" for="call-language"><span lang="hi">कॉल की भाषा</span> Call language</label>
+        <div class="type__row">
+          <select id="call-language" class="type__input lang__select">
+            <option value="auto">English / हिंदी (Hinglish)</option>
+            <option value="spanish" lang="es">Español</option>
+            <option value="french" lang="fr">Français</option>
+            <option value="italian" lang="it">Italiano</option>
+            <option value="portuguese" lang="pt-BR">Português (Brasil)</option>
+            <option value="kannada" lang="kn">ಕನ್ನಡ (Kannada)</option>
+            <option value="gujarati" lang="gu">ગુજરાતી (Gujarati)</option>
+            <option value="malayalam" lang="ml">മലയാളം (Malayalam)</option>
+            <option value="marathi" lang="mr">मराठी (Marathi)</option>
+            <option value="punjabi" lang="pa">ਪੰਜਾਬੀ (Punjabi)</option>
+            <option value="urdu" lang="ur">اردو (Urdu)</option>
+          </select>
+        </div>
       </div>
 
       <button class="plate plate--go" id="talk" type="button" aria-describedby="talk-help">
@@ -339,7 +358,7 @@
 <script src="/vendor/vad/ort.wasm.min.js" defer></script>
 <script src="/vendor/vad/bundle.min.js" defer></script>
 <script src="/live-audio.js" defer></script>
-<script src="/app.js?v=7" defer></script>
-<script src="/builder.js?v=3" defer></script>
+<script src="/app.js?v=9" defer></script>
+<script src="/builder.js?v=4" defer></script>
 </body>
 </html>

@@ -94,7 +94,7 @@ def strip_tags(pieces):
 def _prefetch_booking(session: CallSession, text: str) -> tuple[str | None, list]:
     """If the caller has given a demo PNR and its last name, look the booking up now (a few ms) and hand the
     result to the model with the turn, so it can answer without a get_booking tool round (~1-3 s each)."""
-    found = find_booking_in_speech([t["user_text"] for t in session.turns] + [text])
+    found = find_booking_in_speech([t["user_text"] for t in session.turns] + [text], session.language)
     if not found or found[0] in session.looked_up_pnrs:
         return None, []
     t0 = time.perf_counter()

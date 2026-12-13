@@ -202,6 +202,8 @@ svg { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 2
 .type__input { flex: 1; min-width: 0; border: 0; padding: .8rem .9rem; font: inherit; font-size: 1rem; background: transparent; }
 .type__input::placeholder { color: #6E6E6E; }
 .type__input:focus { outline: none; }
+.lang__select { cursor: pointer; appearance: auto; }
+.lang__select:disabled { cursor: not-allowed; color: var(--ink-soft); }
 .type__send { display: grid; place-items: center; width: 3.25rem; border: 0; border-left: var(--rule) solid var(--ink); background: var(--yellow); font-size: 1.4rem; }
 .type__send:hover { background: var(--yellow-deep); }
 
@@ -467,6 +469,9 @@ svg { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 2
 .agent__hear[data-state="playing"] svg { animation: pulse 1.6s var(--ease-out) infinite; }
 .agent__controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-5); }
 .agent__choice .agent__label { margin-bottom: var(--space-1); }
+.agent__select { font: inherit; font-weight: 650; padding: .5rem .6rem; border: 2px solid var(--ink); border-radius: 8px; background: var(--paper); color: var(--ink); cursor: pointer; max-width: 100%; }
+.agent__note { margin: var(--space-2) 0 0; font-size: .85rem; color: var(--ink-soft); }
+.agent__note:empty { display: none; }
 .seg { display: inline-flex; border: 2px solid var(--ink); border-radius: 8px; overflow: hidden; }
 .seg__opt { border: 0; padding: .55rem .9rem; background: var(--paper); font-weight: 650; }
 .seg__opt + .seg__opt { border-left: 2px solid var(--ink); }

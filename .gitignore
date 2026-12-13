@@ -30,3 +30,6 @@ data/pdfs/*.pdf
 .impeccable/direction-payload.json
 .impeccable/brief-body.md
 .playwright-mcp/
+
+# Local HTTPS certificate and key for in-person demos (scripts/make_local_cert.sh)
+certs/
