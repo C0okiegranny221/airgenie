@@ -332,6 +332,15 @@
   // playing, speech must be confident and last half a second before it counts (barge-in), so the voice leaking
   // from laptop speakers past echo cancellation doesn't interrupt itself. Elderly mode waits longer in pauses.
   const VAD_BASE = "/vendor/vad/";
+  // The VAD's model and runtime are ~17 MB. On the public site they come from jsDelivr (byte-identical copies of the
+  // vendored files): through the tunnel they were served from the Mac's own upload, ~10 s on venue Wi-Fi and not
+  // cached by Cloudflare, and the mic isn't listening until they arrive. On localhost / a LAN address they come from
+  // the Mac (works with no internet). If the CDN fails, the vendored copy is tried.
+  const VAD_CDN = { assets: "https://cdn.jsdelivr.net/npm/@ricky0123/vad-web@0.0.31/dist/",
+                    wasm: "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/" };
+  const VAD_FROM_CDN = !/^(localhost$|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[?::1)/.test(location.hostname);
+  const vadBases = (cdn) => cdn ? { baseAssetPath: VAD_CDN.assets, onnxWASMBasePath: VAD_CDN.wasm }
+                                : { baseAssetPath: VAD_BASE, onnxWASMBasePath: VAD_BASE };
   // negativeSpeechThreshold 0.3: a soft word ending still counts as speech rather than starting the pause.
   const LISTEN = { positiveSpeechThreshold: 0.5, negativeSpeechThreshold: 0.3, minSpeechMs: 300 };
   const OVER_PLAYBACK = { positiveSpeechThreshold: 0.85, negativeSpeechThreshold: 0.65, minSpeechMs: 500 };
@@ -421,10 +430,15 @@
         if (loading) return loading;
         if (!window.vad || !window.ort) { failed = true; return Promise.resolve(false); }
         window.ort.env.wasm.numThreads = 1;   // no cross-origin isolation here, so no wasm threads
-        loading = window.vad.MicVAD.new({
-          model: "v5", baseAssetPath: VAD_BASE, onnxWASMBasePath: VAD_BASE, startOnLoad: false,
+        const make = (cdn) => window.vad.MicVAD.new({
+          model: "v5", ...vadBases(cdn), startOnLoad: false,
           audioContext: player.context(), submitUserSpeechOnPause: false, preSpeechPadMs: 300, ...settings(),
           onSpeechStart, onSpeechRealStart, onSpeechEnd, onVADMisfire, onFrameProcessed,
+        });
+        loading = make(VAD_FROM_CDN).catch((err) => {
+          if (!VAD_FROM_CDN || (err && err.name === "NotAllowedError")) throw err;
+          console.warn("VAD from the CDN failed; trying this server's copy", err);
+          return make(false);
         }).then((v) => { vad = v; applied = ""; loading = null; render(); return true; }).catch((err) => {
           failed = true; loading = null;
           console.warn("Silero VAD failed to load; using push-to-talk", err);
@@ -821,8 +835,10 @@
   // browser to save data.
   function prefetchVad() {
     if (navigator.connection && navigator.connection.saveData) return;
-    ["silero_vad_v5.onnx", "ort-wasm-simd-threaded.wasm", "ort-wasm-simd-threaded.mjs", "vad.worklet.bundle.min.js"]
-      .forEach((f) => fetch(VAD_BASE + f, { priority: "low" }).then((r) => r.arrayBuffer()).catch(() => {}));
+    const base = vadBases(VAD_FROM_CDN);
+    [base.baseAssetPath + "silero_vad_v5.onnx", base.baseAssetPath + "vad.worklet.bundle.min.js",
+     base.onnxWASMBasePath + "ort-wasm-simd-threaded.wasm", base.onnxWASMBasePath + "ort-wasm-simd-threaded.mjs"]
+      .forEach((u) => fetch(u, { priority: "low" }).then((r) => r.arrayBuffer()).catch(() => {}));
   }
   const whenIdle = window.requestIdleCallback || ((fn) => setTimeout(fn, 1500));
   if (document.readyState === "complete") whenIdle(prefetchVad, { timeout: 4000 });

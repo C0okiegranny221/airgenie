@@ -141,3 +141,61 @@ def test_tts_uses_elevenlabs_first_and_local_when_it_fails(eleven, monkeypatch):
     assert len(tts.synthesize("Hola.", language="spanish")) == 2400 and local == []
     assert len(tts.synthesize("Adiós.", language="spanish")) == 5 and local == ["Adiós."]
     assert len(tts.synthesize("Otra.", language="spanish", local=True)) == 5      # warm-up path never calls out
+
+
+def test_fixed_lines_never_wait_on_the_network(monkeypatch):
+    """Not on disk yet: the local voice speaks it at once, ElevenLabs makes it in the background for next time."""
+    import threading
+    import server
+
+    calls = []
+    monkeypatch.setattr(server, "_lazy", lambda: True)
+    on_disk = {"yes": False}
+    monkeypatch.setattr(server.elevenlabs, "is_cached", lambda *a, **k: on_disk["yes"])
+    monkeypatch.setattr(server, "_speak_local", lambda *a, **k: calls.append("local") or [("Hi.", b"local")])
+    done = threading.Event()
+
+    def eleven(*a, **k):
+        calls.append("eleven"); on_disk["yes"] = True; done.set()
+        return [("Hi.", b"eleven")]
+    monkeypatch.setattr(server, "_speak", eleven)
+    stored = []
+    assert server._speak_fixed("Hi.", 1.0, None, None, None, stored.append) == [("Hi.", b"local")]
+    assert done.wait(2) and calls[0] == "local"
+    for _ in range(50):
+        if stored:
+            break
+        __import__("time").sleep(0.02)
+    assert stored == [[("Hi.", b"eleven")]]
+    calls.clear()                                   # now on disk: straight from ElevenLabs' cache, no local voice
+    assert server._speak_fixed("Hi.", 1.0, None, None, None, stored.append) == [("Hi.", b"eleven")] and calls == ["eleven"]
+
+
+def test_a_line_that_fell_back_is_retried_later(monkeypatch):
+    """Network down at first use: the local version is kept only until ElevenLabs works again."""
+    import time
+    import server
+
+    monkeypatch.setattr(server, "_lazy", lambda: True)
+    monkeypatch.setattr(server, "_placeholders", {})
+    monkeypatch.setattr(server, "_upgrading", set())
+    monkeypatch.setattr(server, "UPGRADE_RETRY_S", 0.0)
+    monkeypatch.setattr(server, "_cache", {})
+    monkeypatch.setattr(server, "_line_text", {"greeting": ("Hi.", None)})
+    up = {"net": False}
+    monkeypatch.setattr(server, "_all_on_disk", lambda *a: up["net"])
+    monkeypatch.setattr(server, "_speak_local", lambda *a, **k: [("Hi.", b"local")])
+    monkeypatch.setattr(server, "_speak", lambda *a, **k: [("Hi.", b"eleven" if up["net"] else b"local")])
+
+    def settle():
+        for _ in range(100):
+            if not server._upgrading:
+                return
+            time.sleep(0.01)
+    assert server.make_line("greeting") == [("Hi.", b"local")]
+    settle()
+    assert "greeting" in server._placeholders                       # failed: kept local, marked for retry
+    up["net"] = True
+    server.make_line("greeting")                                    # retry starts (may finish before it returns)
+    settle()
+    assert server.make_line("greeting") == [("Hi.", b"eleven")] and not server._placeholders

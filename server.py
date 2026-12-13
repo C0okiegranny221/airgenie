@@ -104,6 +104,70 @@ def wav_bytes(audio: np.ndarray) -> bytes:
     return buf.getvalue()
 
 
+def _sentences(text: str) -> list[str]:
+    splitter = SentenceSplitter()
+    return splitter.feed(text + " ") + splitter.flush()
+
+
+def _speak_local(text: str, speed: float = 1.0, voices: tuple[str, str] | None = None,
+                 language: str | None = None, voice: str | None = None) -> list[tuple[str, bytes]]:
+    return [(s, wav_bytes(tts.synthesize(s, voice=voice, speed=speed, voices=voices, airline=voices is None,
+                                         language=language, local=True)))
+            for s in _sentences(text)]
+
+
+def _all_on_disk(text: str, voices, language, voice) -> bool:
+    return all(elevenlabs.is_cached(s, voice, 1.0, voices, voices is None, language) for s in _sentences(text))
+
+
+# Fixed lines currently held in their local-voice version, waiting for ElevenLabs: tag -> (args, store, next try).
+# Without this, a line that fell back once (network down at its first use) stayed local for the whole run.
+_placeholders: dict = {}
+_upgrading: set = set()
+UPGRADE_RETRY_S = 30.0
+
+
+def _upgrade(tag, args: tuple, store) -> None:
+    """Make the ElevenLabs version of a fixed line in the background and swap it in; retried later if it fails."""
+    if tag in _upgrading:
+        return
+    _upgrading.add(tag)
+
+    def run():
+        try:
+            better = _speak(*args)
+            if _all_on_disk(args[0], args[2], args[3], args[4]):
+                store(better)
+                _placeholders.pop(tag, None)
+                return
+        except Exception as e:
+            log(f"[lines] ElevenLabs version failed: {type(e).__name__}: {e}")
+        _placeholders[tag] = (args, store, time.monotonic() + UPGRADE_RETRY_S)
+    try:
+        threading.Thread(target=lambda: (run(), _upgrading.discard(tag)), daemon=True).start()
+    except Exception:
+        _upgrading.discard(tag)
+
+
+def _retry_placeholder(tag) -> None:
+    """A cached line is being used again: if it's still the local version, try ElevenLabs again (rate-limited)."""
+    p = _placeholders.get(tag)
+    if p and time.monotonic() >= p[2] and _lazy():
+        _upgrade(tag, p[0], p[1])
+
+
+def _speak_fixed(text: str, speed: float, voices, language, voice, store, tag=None) -> list[tuple[str, bytes]]:
+    """A fixed line with no network wait. With ElevenLabs, if every sentence is already on disk it's read from
+    there; otherwise the local voice speaks it now and ElevenLabs makes it in the background, and `store(clips)`
+    swaps it in for next time (retried every UPGRADE_RETRY_S while it fails). A greeting must never wait on a slow
+    network (2026-12-13: a call waited 7 s for an ElevenLabs connect timeout before its greeting)."""
+    if not _lazy() or _all_on_disk(text, voices, language, voice):
+        return _speak(text, speed, voices, language, voice)
+    clips = _speak_local(text, speed, voices, language, voice)
+    _upgrade(tag or (text, speed, voices, language, voice), (text, speed, voices, language, voice), store)
+    return clips
+
+
 def _speak(text: str, speed: float = 1.0, voices: tuple[str, str] | None = None,
            language: str | None = None, voice: str | None = None) -> list[tuple[str, bytes]]:
     """Text -> [(sentence, wav)], one entry per sentence so Hindi and English get the right voice. voices: a custom
@@ -130,8 +194,13 @@ def custom_speak(text: str, voice: str, speed: float = 1.0, language: str | None
     key = (voice, language, text, speed)
     with _custom_clips_lock:
         if key in _custom_clips:
+            _retry_placeholder(("custom", key))
             return _custom_clips[key]
-    clips = _speak(text, speed, custom_mod.VOICES[voice], language, custom_mod.tts_voice(language, voice))
+    def store(better):
+        with _custom_clips_lock:
+            _custom_clips[key] = better
+    clips = _speak_fixed(text, speed, custom_mod.VOICES[voice], language, custom_mod.tts_voice(language, voice), store,
+                         ("custom", key))
     with _custom_clips_lock:
         if len(_custom_clips) > 400:
             _custom_clips.clear()
@@ -187,7 +256,10 @@ def make_line(key: str, slow: bool = False) -> list[tuple[str, bytes]]:
     want = f"{key}:slow" if slow else key
     if want not in _cache:
         text, language = _line_text[key]
-        _cache[want] = _speak(text, caller_mode.ELDERLY_SPEED if slow else 1.0, language=language)
+        _cache[want] = _speak_fixed(text, caller_mode.ELDERLY_SPEED if slow else 1.0, None, language, None,
+                                    lambda better: _cache.__setitem__(want, better), want)
+    else:
+        _retry_placeholder(want)
     return _cache[want]
 
 
@@ -278,6 +350,8 @@ def _warm() -> None:
             _cache_line(f"handoff_{kind}:{lang}", lines[lang])
     _cache_line("greeting", GREETING)
     _ready.set()  # last: calls can start
+    if _lazy():  # the main greeting in the ElevenLabs voice before the first call, in the background (once ever)
+        threading.Thread(target=make_line, args=("greeting",), daemon=True).start()
     print(f"[server ready in {time.perf_counter() - t0:.1f} s · {CONFIG.provider}:{CONFIG.model} · "
           f"summaries -> {notify.channel() or 'nowhere (not configured)'} · voice -> {elevenlabs.describe()}]")
 
@@ -447,7 +521,9 @@ class Call:
             await self.ws.send_bytes(audio)
 
     def warm_llm(self) -> None:
-        """Warm this call's LLM connection and prompt cache (OpenAICompatAgent.warm) without delaying the greeting."""
+        """Warm this call's LLM connection and prompt cache (OpenAICompatAgent.warm) without delaying the greeting.
+        Also opens the ElevenLabs connection, so the first reply doesn't pay its TLS handshake."""
+        threading.Thread(target=elevenlabs.warm, daemon=True).start()
         warm = getattr(self.agent, "warm", None)
         if warm is None:
             return

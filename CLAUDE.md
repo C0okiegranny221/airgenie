@@ -107,7 +107,14 @@ startup (`_line_text`) and made the first time a call needs one (`Call.line` →
 not made yet is skipped and made in the background (`ready_clips`, `make_line_later`; custom agents' fillers the same
 way). Elderly speed is never a second request: `elevenlabs.synthesize` fetches the normal clip and slows it locally
 with `stretch` (WSOLA, pitch kept, ~17 ms for 8 s), so slow lines share the normal line's cache. Readiness is the
-`_ready` event, not a cached greeting. Tests
+`_ready` event, not a cached greeting. Fixed lines never wait on the network (`server._speak_fixed`): if
+every sentence is already on disk (`elevenlabs.is_cached`) it plays from there, otherwise the local voice speaks it
+at once and ElevenLabs makes it in the background, swapped in for next time (a call once waited 7 s for an ElevenLabs
+connect timeout before its greeting). Each call start opens the ElevenLabs connection in the background
+(`elevenlabs.warm`, free), since on venue Wi-Fi the TLS handshake alone took 7 s. A line held in its local version is
+retried in the background each time it's used, at most every `UPGRADE_RETRY_S` (30 s; `_placeholders`), because one
+that fell back at its first use once stayed local for the whole run. The main greeting is made in the background
+right after startup, so the first call already hears the ElevenLabs voice. Tests
 blank the key in `conftest.py`. The startup line and `/api/health` say which voice is in use and the characters billed.
 
 **Web server** (`server.py`), one WebSocket per call at `/ws`:
@@ -117,7 +124,9 @@ blank the key in `conftest.py`. The startup line and `/api/health` say which voi
   runtime vendored in `web/vendor/vad/`, see its README) and sends each utterance when the caller pauses
   (`PAUSE_MS` 1.3 s, elderly 2 s; 0.8 s cut callers off mid-sentence). While
   AirGenie's audio plays, stricter thresholds apply and confident speech stops playback (barge-in). If the VAD can't
-  load, the page falls back to push-to-talk. The talk button is a mic on/off switch in hands-free mode.
+  load, the page falls back to push-to-talk. The talk button is a mic on/off switch in hands-free mode. On a public
+  host the VAD's ~17 MB model/runtime load from jsDelivr (`VAD_CDN` in `app.js`, local copy as fallback; see
+  `web/vendor/vad/README.md`): through the tunnel they took ~10 s from the Mac's upload, with the mic deaf meanwhile.
 - "Send now" (`#send-now`, or the space bar in hands-free mode) sends the caller's turn by hand when room noise keeps
   the VAD from hearing a pause: the page keeps the last 30 s of VAD frames (`onFrameProcessed`), sends from where
   speech started (else the last 10 s, never AirGenie's own voice), then pauses and restarts the VAD to drop its own

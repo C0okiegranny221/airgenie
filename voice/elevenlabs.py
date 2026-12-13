@@ -174,9 +174,32 @@ def _http():
     if _client is None:
         import httpx
 
-        _client = httpx.Client(base_url=API, timeout=httpx.Timeout(TIMEOUT_S, connect=3.0),
+        _client = httpx.Client(base_url=API, timeout=httpx.Timeout(TIMEOUT_S, connect=2.0),
                                headers={"xi-api-key": api_key()})
     return _client
+
+
+def warm() -> None:
+    """Open the connection (TCP + TLS) before the first reply needs it: on a slow network the TLS handshake alone
+    took 7 s (2026-12-13, venue Wi-Fi). Free: no text, no credits. Run in the background at call start."""
+    if not enabled() or time.monotonic() < _state["paused_until"]:
+        return
+    try:
+        _http().get("/models", timeout=8.0)
+    except Exception as e:
+        log.info("elevenlabs warm-up: %s", type(e).__name__)
+
+
+def is_cached(text: str, voice: str | None = None, speed: float = 1.0, voices: tuple[str, str] | None = None,
+              airline: bool = True, language: str | None = None) -> bool:
+    """True if this text's clip is already on disk (so speaking it needs no network)."""
+    if not enabled():
+        return False
+    sex = gender(voice, voices, language)
+    sent, code = prepare(text, language, sex == "female", airline)
+    if not re.search(r"\w", sent):
+        return True
+    return any(_cache_path(m, VOICES[sex], sent, 1.0, code).exists() for m in models_for(code))
 
 
 def _turn_off(reason: str) -> None:
