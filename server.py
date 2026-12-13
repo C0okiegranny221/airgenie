@@ -73,7 +73,7 @@ from ops import console as console_mod
 from ops import departments, records, tickets
 from rag.embed import warmup as warm_retrieval
 from rag.retriever import retrieve
-from voice import stt, tts
+from voice import elevenlabs, stt, tts
 from voice.sentence_splitter import SentenceSplitter
 from voice.vad import speech_seconds
 
@@ -153,6 +153,8 @@ def prepare_custom_lines(voice: str, speed: float, language: str | None = None) 
             sets = [language]
         else:
             sets = ["english", "hinglish"]
+        if _lazy():  # ElevenLabs: each filler is made the first time it's wanted (custom_filler), not all now
+            return
         for key in sets:
             for line in [*custom_mod.FILLERS[key], custom_mod.FAREWELL[key]]:
                 custom_speak(line, voice, speed, language)
@@ -164,11 +166,49 @@ def prepare_custom_lines(voice: str, speed: float, language: str | None = None) 
 _line_text: dict[str, tuple[str, str | None]] = {}
 
 
+def _lazy() -> bool:
+    """With ElevenLabs, fixed lines are voiced the first time a call needs one (then kept in memory and on disk in
+    calls/tts_cache), not all at startup: nothing is billed for lines no call uses. Local voices cost nothing, so
+    they still make everything at startup and calls never wait."""
+    return elevenlabs.enabled()
+
+
 def _cache_line(key: str, text: str, language: str | None = None) -> None:
-    """A fixed line at normal speed, and at elderly-mode speed under "<key>:slow"."""
+    """A fixed line at normal speed, and at elderly-mode speed under "<key>:slow". Lazy mode only registers it."""
     _line_text[key] = (text, language)
+    if _lazy():
+        return
     _cache[key] = _speak(text, language=language)
     _cache[f"{key}:slow"] = _speak(text, caller_mode.ELDERLY_SPEED, language=language)
+
+
+def make_line(key: str, slow: bool = False) -> list[tuple[str, bytes]]:
+    """One registered fixed line at one speed, made now if it isn't cached yet."""
+    want = f"{key}:slow" if slow else key
+    if want not in _cache:
+        text, language = _line_text[key]
+        _cache[want] = _speak(text, caller_mode.ELDERLY_SPEED if slow else 1.0, language=language)
+    return _cache[want]
+
+
+_making: set[str] = set()
+
+
+def make_line_later(key: str, slow: bool = False) -> None:
+    """Make a line in the background (a filler that wasn't ready this time will be next time)."""
+    want = f"{key}:slow" if slow else key
+    if want in _making or want in _cache or key not in _line_text:
+        return
+    _making.add(want)
+
+    def run():
+        try:
+            make_line(key, slow)
+        except Exception as e:
+            log(f"[lines] making {want} failed: {type(e).__name__}: {e}")
+        finally:
+            _making.discard(want)
+    threading.Thread(target=run, daemon=True).start()
 
 
 def language_lines(lang: str) -> list[tuple[str, str]]:
@@ -188,7 +228,7 @@ def prepare_greeting(lang: str) -> None:
     with _prepare_lock:
         for key, text in language_lines(lang):
             _line_text.setdefault(key, (text, lang))
-        if f"greeting:{lang}" not in _cache:
+        if f"greeting:{lang}" not in _line_text:
             _cache_line(f"greeting:{lang}", greeting_line(lang), lang)
 
 
@@ -204,7 +244,7 @@ def prepare_language(lang: str) -> None:
         stt.warm_language(lang)
         for key, text in language_lines(lang):
             if key not in _cache:
-                _cache_line(key, text, lang)
+                _cache_line(key, text, lang)          # lazy mode: registered only, made when first used
         log(f"[languages] {lang} ready in {time.perf_counter() - t0:.1f} s")
     except Exception as e:  # a missing line is made on demand or skipped, never fatal
         _prepared.discard(lang)
@@ -236,13 +276,14 @@ def _warm() -> None:
         _cache_line(f"farewell:{lang}", farewell(lang))
         for kind, lines in handoff.LINES.items():
             _cache_line(f"handoff_{kind}:{lang}", lines[lang])
-    _cache["greeting:slow"] = _speak(GREETING, caller_mode.ELDERLY_SPEED)
-    _cache["greeting"] = _speak(GREETING)  # last: its presence means "ready"
+    _cache_line("greeting", GREETING)
+    _ready.set()  # last: calls can start
     print(f"[server ready in {time.perf_counter() - t0:.1f} s · {CONFIG.provider}:{CONFIG.model} · "
-          f"summaries -> {notify.channel() or 'nowhere (not configured)'}]")
+          f"summaries -> {notify.channel() or 'nowhere (not configured)'} · voice -> {elevenlabs.describe()}]")
 
 
 _warm_error: str | None = None
+_ready = threading.Event()
 
 
 def _warm_in_background() -> None:
@@ -266,7 +307,7 @@ def _unavailable() -> str | None:
                 else f"API key not set: add {key} to the .env file and restart the server (PROVIDER={CONFIG.provider}).")
     if _warm_error:
         return "The voice and search models failed to load, so calls can't start. Check the server log."
-    if "greeting" not in _cache:
+    if not _ready.is_set():
         return ("AirGenie is still loading its speech and search models. The first start downloads about 5 GB, "
                 "so this can take several minutes. Try again shortly.")
     return None
@@ -290,8 +331,9 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
 def health():
     return JSONResponse({"ok": True, "provider": CONFIG.provider, "model": CONFIG.model,
                          "summaries": notify.channel(), "handoff": handoff.enabled(), "console": True,
-                         "languages": list(languages.EXTRA),
-                         "ready": "greeting" in _cache, "key_set": bool(CONFIG.api_key()),
+                         "languages": list(languages.EXTRA), "voice": elevenlabs.describe(),
+                         "elevenlabs": elevenlabs.stats(),
+                         "ready": _ready.is_set(), "key_set": bool(CONFIG.api_key()),
                          "problem": _unavailable()})
 
 
@@ -310,7 +352,7 @@ async def agent_preview(agent_id: str, voice: str = "female", language: str = "e
     profile = custom_mod.STORE.get(agent_id)
     if profile is None or voice not in custom_mod.VOICES or language not in custom_mod.LANGUAGES:
         return JSONResponse({"error": "Unknown agent, voice or language."}, 404)
-    if "greeting" not in _cache:
+    if not _ready.is_set():
         return JSONResponse({"error": "The voices are still loading. Try again in a minute."}, 503)
     voice = custom_mod.voice_for(language, voice)
     try:
@@ -457,7 +499,11 @@ class Call:
         lines = custom_mod.FILLERS[custom_mod.line_key(lang)]
         line = lines[self.custom_fillers % len(lines)]
         self.custom_fillers += 1
-        return custom_cached(line, self.voice, self.speed, self.session.language)
+        clips = custom_cached(line, self.voice, self.speed, self.session.language)
+        if clips is None and _lazy():  # not made yet: make it in the background for the next pause
+            threading.Thread(target=custom_speak, args=(line, self.voice, self.speed, self.session.language),
+                             daemon=True).start()
+        return clips
 
     def synth(self, sentence: str) -> bytes:
         if self.custom:
@@ -467,11 +513,23 @@ class Call:
         return wav_bytes(tts.synthesize(sentence, speed=self.speed, language=self.session.language))
 
     def clips(self, key: str) -> list[tuple[str, bytes]]:
-        """A cached fixed line, at elderly-mode speed when that is on. An extra language's line that the background
-        preparation hasn't reached yet is made now (about a second)."""
-        if key not in _cache and key in _line_text:
-            _cache_line(key, *_line_text[key])
+        """A fixed line, at elderly-mode speed when that is on, made now if it isn't cached yet (an extra
+        language's line before its background preparation, or any line in lazy ElevenLabs mode). Blocking: call it
+        through `line()` from the event loop."""
+        if key in _line_text:
+            return make_line(key, self.session.elderly)
         return (self.session.elderly and _cache.get(f"{key}:slow")) or _cache[key]
+
+    def ready_clips(self, key: str) -> list[tuple[str, bytes]] | None:
+        """A fixed line only if it's already made; otherwise None, and it's made in the background for next time."""
+        want = f"{key}:slow" if self.session.elderly else key
+        if want in _cache:
+            return _cache[want]
+        make_line_later(key, self.session.elderly)
+        return None
+
+    async def line(self, key: str) -> list[tuple[str, bytes]]:
+        return await asyncio.to_thread(self.clips, key)
 
     async def set_elderly(self, on: bool, auto: bool = False) -> None:
         if self.session.elderly == on:
@@ -546,7 +604,7 @@ class Call:
                 await self.play(await asyncio.to_thread(custom_speak, line, self.voice, self.speed, self.session.language))
             else:
                 await self.send("delta", text=farewell(lang))
-                await self.play(self.clips(f"farewell:{lang}"))
+                await self.play(await self.line(f"farewell:{lang}"))
             await self.finish("goodbye")
             return
         if len(self.session.turns) >= MAX_TURNS:
@@ -609,7 +667,7 @@ class Call:
                         filler_clips = self.custom_filler(rest[0])
                     else:  # an extra language's filler that isn't made yet is skipped rather than waited for
                         key = self.fillers.next(text, rest[0])
-                        filler_clips = self.clips(key) if key in _cache else None
+                        filler_clips = self.ready_clips(key)
                     if not filler_clips:
                         continue  # a custom voice's fillers aren't made yet: stay quiet rather than wait
                 if first_audio_ms is None:
@@ -697,7 +755,7 @@ class Call:
 
     async def _say(self, kind: str) -> None:
         try:
-            await self.play(self.clips(f"handoff_{kind}:{self.session.language}"))
+            await self.play(await self.line(f"handoff_{kind}:{self.session.language}"))
         except Exception:
             pass
 
@@ -1017,7 +1075,7 @@ async def ws_call(ws: WebSocket):
                 threading.Thread(target=warm_search, daemon=True).start()  # same: search models paged out when idle
                 await call.send("delta", text=greeting_line(lang))
                 await call.send("status", state="speaking")
-                await call.play(call.clips(f"greeting:{lang}" if lang else "greeting"))
+                await call.play(await call.line(f"greeting:{lang}" if lang else "greeting"))
                 await call.send("turn_done", timings=None, tools=[], model=None)
                 await call.send("status", state="idle")
                 await call.track()

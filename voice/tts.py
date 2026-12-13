@@ -1,4 +1,5 @@
-"""Local text-to-speech with Kokoro-82M (24 kHz).
+"""Text-to-speech: ElevenLabs when ELEVENLABS_API_KEY is set (voice/elevenlabs.py, disk-cached), else - and whenever
+ElevenLabs gives no audio - local Kokoro-82M (24 kHz).
 
 Each piece of text is routed by script: Devanagari (Hindi / Hinglish replies) goes to Kokoro's Hindi
 pipeline and voice, anything else to the English one. A call in an extra language (agent/languages.py) is routed
@@ -256,13 +257,19 @@ def _synthesize_extra(text: str, language: str, speed: float, voice: str | None 
 
 
 def synthesize(text: str, voice: str | None = None, speed: float = 1.0, voices: tuple[str, str] | None = None,
-               airline: bool = True, language: str | None = None) -> np.ndarray:
+               airline: bool = True, language: str | None = None, local: bool = False) -> np.ndarray:
     """Float32 mono audio at CONFIG.tts_rate for one piece of text. speed < 1 speaks more slowly (elderly mode).
     voices: an (English, Hindi) voice pair, picked by the text's script (custom demo agents); a male pair ("hm_")
     also turns off the feminine first-person fix. language: the call's language; an extra one (agent/languages.py)
-    picks that language's voice, whatever the script (or `voice`, when it names another voice of that language)."""
+    picks that language's voice, whatever the script (or `voice`, when it names another voice of that language).
+    ElevenLabs is tried first when configured; local=True skips it (warm-up, which must load the fallback voices)."""
     from agent import languages
+    from voice import elevenlabs
 
+    if not local and elevenlabs.enabled():
+        audio = elevenlabs.synthesize(text, voice=voice, speed=speed, voices=voices, airline=airline, language=language)
+        if audio is not None:
+            return audio
     extra = languages.get(language)
     if extra and extra.tts != "hindi":
         return _synthesize_extra(text, language, speed, voice)
@@ -289,6 +296,6 @@ def synthesize(text: str, voice: str | None = None, speed: float = 1.0, voices: 
 
 def warmup() -> float:
     t0 = time.perf_counter()
-    synthesize("Hello.")
-    synthesize("नमस्ते।")
+    synthesize("Hello.", local=True)        # the local voices load either way: they are ElevenLabs' fallback
+    synthesize("नमस्ते।", local=True)
     return time.perf_counter() - t0

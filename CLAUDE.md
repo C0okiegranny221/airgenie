@@ -92,6 +92,24 @@ so the filler topics). Agents tick the extra languages they speak ("I speak" men
 `TranslatedHandoffBrief` for these calls, so the same single request also returns the conversation in English
 (`summary_data()["in_english"]`, shown on the card and in Telegram).
 
+**ElevenLabs voice** (`voice/elevenlabs.py`): with `ELEVENLABS_API_KEY` set, `tts.synthesize` asks ElevenLabs
+first (cheapest real-time tier, $0.04/1K chars: `eleven_flash_v2_5` with `apply_text_normalization` on, and
+`eleven_v3_conversational` for kn/gu/ml/mr/pa, which Flash lacks; `models_for`; `pcm_24000`, no decoding) and
+uses the local voice whenever it returns None: no key, `TTS=local`, a timeout past `ELEVENLABS_TIMEOUT_S` (then local
+only for 30 s), a 5xx/429, or 401/quota (then off for the run). Every clip is saved in `calls/tts_cache/` by a hash of
+model, voice, text, speed and language, so fixed lines are billed once ever and survive restarts. One female and one
+male voice (`ELEVENLABS_VOICE_FEMALE`/`_MALE`), chosen by the gender of the local voice the text would have had,
+because prompts' first-person forms follow it (`elevenlabs.gender`: Kokoro name letter, MMS languages male).
+`prepare` only strips markdown/URLs, spells booking codes and keeps the Hindi feminine fix; Urdu is sent as `hi`
+(it's Devanagari here). Warm-up uses `synthesize(..., local=True)` so the fallback voices are always loaded.
+Credits are spent only on what calls use: with ElevenLabs on (`server._lazy()`), fixed lines are only registered at
+startup (`_line_text`) and made the first time a call needs one (`Call.line` → `make_line`, in a thread); a filler
+not made yet is skipped and made in the background (`ready_clips`, `make_line_later`; custom agents' fillers the same
+way). Elderly speed is never a second request: `elevenlabs.synthesize` fetches the normal clip and slows it locally
+with `stretch` (WSOLA, pitch kept, ~17 ms for 8 s), so slow lines share the normal line's cache. Readiness is the
+`_ready` event, not a cached greeting. Tests
+blank the key in `conftest.py`. The startup line and `/api/health` say which voice is in use and the characters billed.
+
 **Web server** (`server.py`), one WebSocket per call at `/ws`:
 - JSON frames carry control and text. Binary frames from the browser are one whole 16 kHz int16 utterance, except
   during a live handover, when they are relayed PCM. The protocol is in the module docstring.
@@ -115,7 +133,8 @@ so the filler topics). Agents tick the extra languages they speak ("I speak" men
 - `gpu.LOCK` serialises the GPU models (STT, TTS). The search models run on the CPU behind their own lock in
   `rag/embed.py`, so concurrent calls only queue for GPU work while LLM calls run in parallel.
 - Fixed lines (greeting, fillers, farewells, handover lines) are synthesised once at startup into `_cache`, at
-  normal speed and at elderly-mode speed (`<key>:slow`); `Call.clips` picks one.
+  normal speed and at elderly-mode speed (`<key>:slow`), with the local voices; with ElevenLabs they're made on first
+  use instead (see ElevenLabs voice). `Call.clips` / `Call.line` pick one.
 - Sentiment escalation (`agent/sentiment.py`, keyword rules): an upset turn adds `<caller_mood>upset</caller_mood>`
   (acknowledge first, per the prompt); one angry or two upset turns set the sticky `session.escalated`, and
   `Call.maybe_escalate` offers "Talk to a person" (`handoff_offer` with `reason: "upset"`); the console sorts and tags

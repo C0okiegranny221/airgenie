@@ -185,6 +185,8 @@ def test_preview_returns_the_greeting_as_audio(app, monkeypatch):
 
     client, spoken, *_ = app
     monkeypatch.setattr(server, "_cache", {"greeting": []})
+    ready = __import__("threading").Event(); ready.set()
+    monkeypatch.setattr(server, "_ready", ready)
     monkeypatch.setattr(server, "custom_speak", lambda text, voice, speed=1.0, language=None: spoken.append((voice, text))
                         or [(text, server.wav_bytes(np.zeros(2400, dtype=np.float32)))])
     r = client.get("/api/agents/sample-health/preview", params={"voice": "male", "language": "hinglish"})
