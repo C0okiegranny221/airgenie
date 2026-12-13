@@ -265,8 +265,14 @@ def test_voices_per_language():
     assert custom.tts_voice("french", "male") == "ff_siwis"  # no male French voice in Kokoro
     assert custom.tts_voice("urdu", "male") == "hm_omega"
     assert custom.tts_voice("kannada", "male") is None  # one MMS voice
-    assert custom.one_voice("french") and custom.one_voice("kannada")
-    assert not custom.one_voice("spanish") and not custom.one_voice("urdu") and not custom.one_voice("english")
+    assert custom.single_voice("french") == "female" and custom.single_voice("gujarati") == "male"
+    assert all(custom.single_voice(k) == "male" for k, s in languages.EXTRA.items() if s.tts == "mms")
+    assert custom.single_voice("spanish") is None and custom.single_voice("urdu") is None
+    assert custom.single_voice("english") is None
+    assert custom.voice_for("french", "male") == "female" and custom.voice_for("spanish", "male") == "male"
+    assert custom.voice_for("english", "nonsense") == "female"
+    opts = {o["id"]: o["voice"] for o in custom.language_options()}
+    assert opts["french"] == "female" and opts["kannada"] == "male" and opts["italian"] is None
 
 
 def test_extra_language_prompt_replaces_the_hindi_rules():
@@ -338,3 +344,12 @@ def test_generated_language_is_asked_again_when_the_script_is_wrong(monkeypatch)
         return NS(output=schema(greeting=g, female_name=f, male_name=m), stop_reason="stop")
     monkeypatch.setattr(custom.structured, "parse", fake_parse)
     assert custom.greeting(profile, "female", "kannada") == "ನಮಸ್ಕಾರ, ನನ್ನ ಹೆಸರು ಅಂಜಲಿ."
+
+
+def test_one_voice_language_ignores_the_voice_choice(app):
+    client, spoken, agent, reports = app
+    with client.websocket_connect("/ws") as ws:  # the page can't ask Marathi for a female voice: its one voice is male
+        ws.send_text(json.dumps({"type": "start", "agent": "sample-cars", "voice": "female", "language": "marathi"}))
+        _recv(ws, "ready")
+        assert "रोहन" in _recv(ws, "delta")["text"]  # the male agent's name
+    assert spoken[0][0] == "male"

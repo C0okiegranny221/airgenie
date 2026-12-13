@@ -415,3 +415,15 @@ def test_prompt_tells_the_model_to_use_the_tool():
     p = system_prompt()
     assert "connect_to_person with connect_now true" in p and "Never \\\nmention the button" not in p
     assert "Never" in p and "without calling the tool" in p
+
+
+def test_male_mms_voice_speaks_of_itself_as_a_man():
+    """The MMS voices are all male, so AirGenie's Marathi, Gujarati and Punjabi lines and prompt use masculine forms."""
+    from agent.prompts import system_prompt
+
+    feminine = {"marathi": ["शकते", "बघते", "तपासते", "जोडते"], "gujarati": ["રહી છું"], "punjabi": ["ਰਹੀ ਹਾਂ", "ਦੀ ਹਾਂ"]}
+    for lang, forms in feminine.items():
+        L = languages.EXTRA[lang]
+        text = json.dumps([L.greeting, L.farewell, L.error, L.fillers, L.handoff], ensure_ascii=False)
+        assert not [f for f in forms if f in text], lang
+    assert "masculine forms for yourself, to match the male voice" in system_prompt()

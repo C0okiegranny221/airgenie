@@ -21,6 +21,12 @@ EUROPEAN_VOICES = {
     "portuguese": ("pf_dora", "pm_alex"),
 }
 
+# Languages with a single voice, and that voice's gender: the card shows no Female/Male choice for them and the agent
+# takes that gender (name, self-forms). French: Kokoro's only French voice is female. Every MMS voice (Kannada,
+# Gujarati, Malayalam, Marathi, Punjabi) is male, confirmed by the user on 2026-12-13 (pitch alone had put Marathi
+# at 190 Hz and called it female).
+SINGLE_VOICE = {"french": "female", **{k: "male" for k in ("kannada", "gujarati", "malayalam", "marathi", "punjabi")}}
+
 # How the agent speaks of itself, by voice: (feminine, masculine) examples for the prompt. Kannada and Malayalam
 # verbs don't mark the speaker's gender, so they have none.
 SELF_FORMS = {

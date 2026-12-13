@@ -165,8 +165,10 @@ so the filler topics). Agents tick the extra languages they speak ("I speak" men
   a language from one small LLM call the first time it's picked (`custom.ensure_language`, also
   `GET /api/agents/{id}/greeting?language=`), kept on the profile, with Indian-script output checked letter by
   letter (`in_script`, one retry; Flash-Lite romanised Malayalam once). The prompt's language section is swapped for
-  `_extra_language_rules`. Voices: Kokoro male voices em_alex / im_nicola / pm_alex, none for French (female voice
-  used), one MMS voice per Indian language, Urdu on the agent's Hindi voice (`custom.tts_voice`).
+  `_extra_language_rules`. Voices: Kokoro male voices em_alex / im_nicola / pm_alex; Urdu on the agent's Hindi
+  voice (`custom.tts_voice`). French and the five MMS languages have one voice each: the card hides the Female/Male
+  choice and the server forces that voice's gender (`custom_languages.SINGLE_VOICE`, `custom.voice_for`): French
+  female, every MMS voice male.
 - Languages (base): `custom.BASE_LANGUAGES` is english / hindi / hinglish. The card's choice picks the greeting and sets the
   Hindi reply style (`system_prompt(..., style)`); every sample needs all three greetings, Hindi and Hinglish in
   Devanagari only (tested). "Hear it" on the card plays `GET /api/agents/{id}/preview?voice=&language=`, built from

@@ -312,6 +312,7 @@ async def agent_preview(agent_id: str, voice: str = "female", language: str = "e
         return JSONResponse({"error": "Unknown agent, voice or language."}, 404)
     if "greeting" not in _cache:
         return JSONResponse({"error": "The voices are still loading. Try again in a minute."}, 503)
+    voice = custom_mod.voice_for(language, voice)
     try:
         text = await asyncio.to_thread(custom_mod.greeting, profile, voice, language)
     except Exception as e:  # a generated agent's greeting in a new language needs one LLM call
@@ -425,8 +426,8 @@ class Call:
             await self.send("unavailable", message="This demo agent has expired. Create it again below and start a new call.")
             return False
         self.custom = profile
-        self.voice = data.get("voice") if data.get("voice") in custom_mod.VOICES else "female"
         language = data.get("language") if data.get("language") in custom_mod.LANGUAGES else "english"
+        self.voice = custom_mod.voice_for(language, data.get("voice"))  # a one-voice language fixes it
         if languages.get(language):  # an extra language: fixed for the call, like AirGenie's picker
             self.session.set_language(language)
         try:

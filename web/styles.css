@@ -470,8 +470,8 @@ svg { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 2
 .agent__controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-5); }
 .agent__choice .agent__label { margin-bottom: var(--space-1); }
 .agent__select { font: inherit; font-weight: 650; padding: .5rem .6rem; border: 2px solid var(--ink); border-radius: 8px; background: var(--paper); color: var(--ink); cursor: pointer; max-width: 100%; }
-.agent__note { margin: var(--space-2) 0 0; font-size: .85rem; color: var(--ink-soft); }
-.agent__note:empty { display: none; }
+.agent__fixed { margin: 0; font-weight: 650; padding-bottom: .55rem; }
+.agent__fixed .agent__label { margin-bottom: var(--space-1); }
 .seg { display: inline-flex; border: 2px solid var(--ink); border-radius: 8px; overflow: hidden; }
 .seg__opt { border: 0; padding: .55rem .9rem; background: var(--paper); font-weight: 650; }
 .seg__opt + .seg__opt { border-left: 2px solid var(--ink); }

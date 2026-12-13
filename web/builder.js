@@ -88,7 +88,8 @@
     const voice = choice("Voice", [["female", `Female (${p.names.female[0]})`], ["male", `Male (${p.names.male[0]})`]], "female");
     const lang = languageMenu(p.language_options || [{ id: "english", label: "English", code: "en" },
       { id: "hindi", label: "हिंदी (Hindi)", code: "hi" }, { id: "hinglish", label: "Hinglish", code: "hi" }]);
-    const voiceNote = el("p", "", "agent__note");
+    const fixedVoice = el("p", "", "agent__fixed");   // shown instead of the choice for a one-voice language
+    const currentVoice = () => lang.option().voice || voice.group.value();
     const greetBox = el("div", null, "agent__greeting");
     const greet = el("p", null, "agent__greeting-text");
     const hear = el("button", null, "agent__hear"); hear.type = "button";
@@ -102,8 +103,8 @@
     };
     hear.addEventListener("click", () => {
       if (previewAudio) { stopPreview(); setHear("idle"); return; }
-      if (!p.greetings[voice.group.value()][lang.value()]) return;   // still being prepared
-      const params = new URLSearchParams({ voice: voice.group.value(), language: lang.value() });
+      if (!p.greetings[currentVoice()][lang.value()]) return;   // still being prepared
+      const params = new URLSearchParams({ voice: currentVoice(), language: lang.value() });
       const audio = new Audio(`/api/agents/${encodeURIComponent(id)}/preview?${params}`);
       previewAudio = audio; setHear("loading");
       audio.addEventListener("playing", () => { if (previewAudio === audio) setHear("playing"); });
@@ -118,9 +119,12 @@
     let asking = null;   // the language whose greeting is being fetched
     const showGreeting = () => {
       stopPreview(); setHear("idle");
-      const v = voice.group.value(), l = lang.value(), opt = lang.option();
+      const l = lang.value(), opt = lang.option(), v = currentVoice();
       greet.lang = opt.code || "en";
-      voiceNote.textContent = opt.one_voice ? "This language has one voice: the choice changes the agent's name and how it speaks of itself." : "";
+      // A language with one voice (French, the Indian MMS voices): no Female/Male choice, just that voice.
+      voice.wrap.hidden = !!opt.voice; fixedVoice.hidden = !opt.voice;
+      fixedVoice.replaceChildren(el("span", "Voice", "agent__label"),
+        el("span", opt.voice ? `${opt.voice === "female" ? "Female" : "Male"} (${p.names[opt.voice][0]}), the only voice in this language` : ""));
       const text = p.greetings[v][l];
       start.disabled = hear.disabled = !text;
       if (text) { greet.textContent = `“${text}”`; return; }   // exactly as it will be spoken
@@ -144,12 +148,12 @@
     start.addEventListener("click", () => {
       if (!window.AirGenieCall) return;
       stopPreview(); setHear("idle");
-      const v = voice.group.value();
+      const v = currentVoice();
       window.AirGenieCall.startCustom({ id, voice: v, language: lang.value(), name: p.names[v][0],
                                         business: p.business, tryLines: p.try_saying || [] });
     });
-    controls.append(voice.wrap, lang.wrap, start);
-    card.append(greetBox, controls, voiceNote);
+    controls.append(voice.wrap, fixedVoice, lang.wrap, start);
+    card.append(greetBox, controls);
     showGreeting();
     card.hidden = false;
     card.scrollIntoView({ behavior: "smooth", block: "nearest" });

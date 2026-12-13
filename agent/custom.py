@@ -559,10 +559,14 @@ def tts_voice(language: str | None, voice: str) -> str | None:
     return None
 
 
-def one_voice(language: str) -> bool:
-    """True when both voice choices sound the same in this language (only the agent's name and grammar change)."""
-    pair = extra_lines.EUROPEAN_VOICES.get(language)
-    return bool(languages.get(language)) and language != "urdu" and not (pair and pair[1])
+def single_voice(language: str | None) -> str | None:
+    """"female" or "male" when the language has only one voice (the card then offers no choice), else None."""
+    return extra_lines.SINGLE_VOICE.get(language)
+
+
+def voice_for(language: str | None, voice: str | None) -> str:
+    """The voice a call uses: the language's only voice when it has one, otherwise the visitor's choice."""
+    return single_voice(language) or (voice if voice in VOICES else "female")
 
 
 class LanguageLines(BaseModel):
@@ -639,11 +643,11 @@ def greeting(profile: dict, voice: str, language: str) -> str:
 
 
 def language_options() -> list[dict]:
-    """The card's language menu: id, label, the page's lang code, and whether both voices sound the same."""
-    base = [{"id": "english", "label": "English", "code": "en", "one_voice": False},
-            {"id": "hindi", "label": "हिंदी (Hindi)", "code": "hi", "one_voice": False},
-            {"id": "hinglish", "label": "Hinglish", "code": "hi", "one_voice": False}]
-    return base + [{"id": k, "label": spec.label, "code": spec.code, "one_voice": one_voice(k)}
+    """The card's language menu: id, label, the page's lang code, and the fixed voice of a one-voice language."""
+    base = [{"id": "english", "label": "English", "code": "en", "voice": None},
+            {"id": "hindi", "label": "हिंदी (Hindi)", "code": "hi", "voice": None},
+            {"id": "hinglish", "label": "Hinglish", "code": "hi", "voice": None}]
+    return base + [{"id": k, "label": spec.label, "code": spec.code, "voice": single_voice(k)}
                    for k, spec in languages.EXTRA.items()]
 
 
