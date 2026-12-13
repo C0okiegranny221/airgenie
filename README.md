@@ -1,15 +1,16 @@
 # AirGenie
 
-**A voice agent for Indian air travellers that you talk to in Hindi, English or Hinglish.** Ask about baggage,
+**A voice agent for Indian air travellers that you talk to in Hindi, English, Hinglish or nine more languages**
+(Spanish, French, Italian, Portuguese, Kannada, Gujarati, Malayalam, Marathi, Punjabi and Urdu). Ask about baggage,
 refunds, delays, cancellations or denied boarding, and AirGenie answers out loud, from the actual policy
 documents. It can look up a booking by PNR, make small changes to it, hand you over to a person when you ask for
 one, and send the team a summary of every call. Calls are hands-free: just talk, and interrupt it whenever you like.
 
 The same voice pipeline also powers **Build your own agent**: describe any business, and AirGenie writes a custom
-voice agent for it that you can call straight away, in English, Hindi or Hinglish.
+voice agent for it that you can call straight away, in any of the same twelve languages.
 
-**Live demo:** https://ungreased-finale-unguarded.ngrok-free.dev (running until 3 December 2026; on ngrok's free
-plan, click **Visit Site** once)
+**Live demo:** https://airgenie.nivixsa.com (served from the developer's Mac through a Cloudflare tunnel, so it's
+up only while the demo is running)
 
 **Demo video:** https://www.youtube.com/watch?v=ELr3b5UEUgo
 
@@ -17,7 +18,7 @@ plan, click **Visit Site** once)
 > affiliated with or endorsed by IndiGo. The bookings are fictional; the few changes AirGenie can make only touch
 > the demo's own copy of them.
 
-![The AirGenie site: a bilingual name board with the live call console below it](docs/screenshots/desktop-home.png)
+![The AirGenie site: a bilingual name board, the call-language menu and the live call console below it](docs/screenshots/desktop-home.png)
 
 A live call: a Hinglish question, then a booking lookup. Each reply shows when the voice came back and when the
 answer began, plus which policy tools it checked.
@@ -28,20 +29,22 @@ answer began, plus which policy tools it checked.
   <tr>
     <td width="33%"><img src="docs/screenshots/mobile-call.png" alt="AirGenie answering on a phone"></td>
     <td width="33%"><img src="docs/screenshots/mobile-handoff.png" alt="The caller ringing the support team after asking for a person"></td>
-    <td width="33%"><img src="docs/screenshots/mobile-rep-desk.png" alt="The support desk page with the caller's briefing and a summary of the call so far"></td>
+    <td width="33%"><img src="docs/screenshots/mobile-console.png" alt="The agent console on a phone: department tabs, the waiting queue and tickets from earlier calls"></td>
   </tr>
   <tr>
     <td>On a phone: answers are spoken and shown, with timings.</td>
     <td>Asking for a person: a hold message, then ringback while the support team is called.</td>
-    <td>The support team's desk page (sample briefing): who's calling, what was asked, next steps and the caller's mood, then Answer.</td>
+    <td>The agent console on a phone: a tab per department, callers waiting for a person (with a briefing of the call so far), and tickets from earlier calls.</td>
   </tr>
 </table>
 
 ## Try it
 
-1. Open the link and press **Start call**, or tap one of the sample questions.
+1. Open the link, pick a **Call language** (English/Hindi/Hinglish is the default), and press **Start call**, or
+   tap one of the sample questions.
 2. Just speak: AirGenie answers when you pause, and you can talk over it to interrupt. Or type. Try a Hinglish
-   question such as *"Meri flight teen ghante late hai, mujhe kya milega?"* (Headphones work best.)
+   question such as *"Meri flight teen ghante late hai, mujhe kya milega?"* (Headphones work best.) In a noisy
+   room, tap **Send now** when you finish speaking instead of waiting for the pause.
 3. Give a demo booking: *"My PNR is P5V1CJ, last name Das. I was denied boarding. What do I get?"*
 
    | PNR | Last name | Situation |
@@ -67,12 +70,20 @@ Every reply shows how long it took: when the voice came back, and when the answe
 ## What it does
 
 - **Hands-free calls.** Silero voice detection runs in the browser: it hears when you stop talking (a 1.3 s pause,
-  longer in elderly mode) and sends what you said. Talk over AirGenie and it stops to listen. If the detector can't
-  load, the page falls back to tap-to-talk.
-- **Bilingual voice.** A Whisper model fine-tuned for Hinglish writes what you say in Roman script. The reply
-  language is fixed at the start of the call. Replies to Hinglish callers are written in Devanagari and spoken by a
-  Hindi voice, with English words, PNRs and flight numbers respelled so the voice says them correctly; English
-  callers get an English voice. AirGenie always speaks in the feminine.
+  longer in elderly mode) and sends what you said. Talk over AirGenie and it stops to listen. In a noisy room,
+  **Send now** (or the space bar) sends your turn by hand, and a turn that never pauses is sent after 20 s. If the
+  detector can't load, the page falls back to tap-to-talk.
+- **Twelve languages.** English, Hindi and Hinglish are understood by a Whisper model fine-tuned for Hinglish; the
+  reply language is fixed at the start of the call, and Hinglish callers get replies in Devanagari. Pick Spanish,
+  French, Italian or Brazilian Portuguese (Whisper-turbo), or Kannada, Gujarati, Malayalam, Marathi, Punjabi or Urdu
+  (AI4Bharat's IndicConformer) on the page, and the whole call runs in that language: recognition, search, replies,
+  the "one moment" lines and the handover. A booking code said in Kannada or Marathi digits is still found.
+- **Natural voices, with a fallback.** ElevenLabs speaks the replies: Flash v2.5 for English, Hindi, Urdu and the
+  European languages, v3 Conversational for the other Indian languages, chosen as its cheapest real-time models.
+  Every fixed line (greetings, "one moment" lines, goodbyes) is made once and kept on disk, so it's paid for once.
+  If the network is slow or ElevenLabs is unavailable, the local Kokoro and Meta MMS voices take over sentence by
+  sentence, so a call never goes silent. AirGenie speaks in the feminine (in the masculine in Marathi, Gujarati and
+  Punjabi, to match the male local voice there).
 - **Grounded answers.** Hybrid search (keyword plus meaning) over five public policy documents. Every fee, weight
   or deadline comes from a retrieved passage or from a policy table whose figures are quoted word for word from the
   source. Policy tools compute entitlements (delay meals, cancellation and denied-boarding compensation, refund
@@ -95,11 +106,13 @@ Every reply shows how long it took: when the voice came back, and when the answe
 - **Departments and routing.** The agent console (`/console.html`) has a tab each for Refunds, Baggage, Booking
   changes and Special assistance. AirGenie routes every call to one of them from what was asked and which tools ran,
   and sends the end-of-call summary there as a ticket.
-- **Talk to a person.** When you ask for one (or AirGenie can't help), the call rings in the right department's tab
+- **Talk to a person.** When you ask for one, by voice in any language or with the button (or AirGenie can't
+  help), the call rings in the right department's tab
   with a briefing: the booking details, what was asked, unresolved points, next steps and your mood so far. An agent
   taps Answer and you talk through the browser; the audio is relayed by the server, so no phone network is needed.
-  An agent can move a waiting caller to another department. Each department can also get a Telegram ping with a
-  link to its tab.
+  An agent can move a waiting caller to another department. Agents tick the languages they speak, and a caller in
+  one of them rings those agents first; for calls in other languages the briefing includes the conversation
+  translated into English. Each department can also get a Telegram ping with a link to its tab.
 - **Callback instead of hold.** If nobody answers within 45 s, or nobody is on duty for that department, AirGenie
   offers to book a callback instead. The callback lands in the department's tab with your number and the call notes.
 - **Elderly mode.** A switch on the page, or saying "please speak slowly" or "I'm a senior citizen", gives slower
@@ -123,7 +136,9 @@ A second demo on the home page, for businesses that want a voice agent of their 
   counsellor, and a clinic's front desk. Descriptions of a hiring screen for software roles get a hand-written
   recruiter agent too.
 - **Pick a voice and language.** Female or male; English, plain Hindi or Hinglish (which also sets how it replies
-  to Hindi speakers). **Hear it** plays the greeting in that voice before you call.
+  to Hindi speakers), or any of the nine other call languages (French and the five Indian languages with a local
+  MMS voice have one voice each, so the card doesn't offer a choice there). **Hear it** plays the greeting in that
+  voice before you call.
 - **Call it** in the same call panel as AirGenie, hands-free. Agents that would call their customers (screening a
   founder, qualifying a car seller, calling a course lead) open by saying why they're calling.
 - **Get its report** when you hang up: a VC score with reasons, a car lead's temperature, an IT ticket, and so on,
@@ -138,11 +153,13 @@ visitor, and custom calls never reach the agent console, Telegram or tickets.
 ## How it works
 
 ```
-browser mic ──► Silero VAD in the page (hands-free turns, barge-in), 16 kHz ──► Hinglish Whisper (local)
+browser mic ──► Silero VAD in the page (hands-free turns, barge-in, Send now), 16 kHz
+   ──► speech to text (local): Hinglish Whisper; Whisper-turbo (es/fr/it/pt); IndicConformer (kn/gu/ml/mr/pa/ur)
    ──► language + caller details (PNR, route, fare, delay) ──► booking prefetch
    ──► hybrid retrieval: LanceDB BM25 + bge-m3 vectors, RRF, English rerank (local, CPU)
    ──► Gemini 3.5 Flash-Lite, streamed, with policy and booking tools (cloud; Flash as fallback)
-   ──► tag and contact-detail filters ──► sentence splitter ──► Kokoro TTS, Hindi or English voice (local)
+   ──► tag and contact-detail filters ──► sentence splitter
+   ──► ElevenLabs (cloud; each fixed line cached on disk) or, if slow or down, Kokoro / MMS (local)
    ──► browser speaker
 
 self-service tools (assistance, contact, refund) ──► record changes ──► live on the agent console
@@ -154,8 +171,9 @@ Build your own agent: description ──► agent profile (one model call; examp
    ──► same call pipeline, no search or tools, fixed rules template ──► after-call report on the page
 ```
 
-Everything except the language model runs locally on one MacBook (Apple Silicon); the web server, speech models
-and search share it, with one lock so concurrent calls take turns on the GPU.
+Speech recognition, search and the fallback voices run locally on one MacBook (Apple Silicon); the language model
+and the main voice run in the cloud. The web server, speech models and search share the Mac, with one lock so
+concurrent calls take turns on the GPU.
 
 ## Measured
 
@@ -168,7 +186,8 @@ timings from 105 turns of real browser calls on the demo site (28 Nov to 12 Dec 
 | Answers judged correct | 30 of 32 (2 partly right, none wrong) |
 | Right passage in the top 4 | 18 of 20 English, 10 of 12 Hinglish |
 | Speech to text | 0.9 s per test clip; 1.9 s median in real calls |
-| Speech synthesis | about 0.65 s per sentence (about ten times faster than real time) |
+| Speech synthesis, local Kokoro (now the fallback) | about 0.65 s per sentence (about ten times faster than real time) |
+| Speech synthesis, ElevenLabs (first tests, 13 Dec) | about 0.3 s per sentence (Flash v2.5); about 1.1 s (v3 Conversational) |
 | Gemini, first words (real calls) | 2.7 s median; 7 of 105 turns failed or timed out |
 | Booking question, end of speech to answer audio | 3.2 s (was 10.1 s before the booking prefetch) |
 
@@ -246,7 +265,10 @@ Other ways in:
 .venv/bin/python -m pytest        # unit tests: no network, no API key
 ```
 
-To make the web demo public, put a tunnel in front of port 8080 (e.g. `ngrok http 8080`) and set `PUBLIC_URL`.
+To make the web demo public, put a tunnel in front of port 8080 (for example a Cloudflare tunnel or `ngrok http
+8080`) and set `PUBLIC_URL`. For phones on the same Wi-Fi or hotspot without a tunnel, serve HTTPS locally (browsers
+only allow the mic on HTTPS or localhost): `sh scripts/make_local_cert.sh`, then
+`HOST=0.0.0.0 SSL_CERTFILE=certs/local.pem SSL_KEYFILE=certs/local-key.pem .venv/bin/python server.py`.
 
 ### Settings (`.env`)
 
@@ -260,7 +282,11 @@ To make the web demo public, put a tunnel in front of port 8080 (e.g. `ngrok htt
 | `TELEGRAM_CHAT_ID_REFUNDS` etc. | Optional per-department Telegram chat (`_REFUNDS`, `_BAGGAGE`, `_BOOKING_CHANGES`, `_SPECIAL_ASSISTANCE`); `TELEGRAM_BOT_TOKEN_<DEPT>` likewise. Unset ones fall back to the defaults |
 | `HANDOFF_MAX_SECONDS` | Longest call with a person (default 600) |
 | `STT_ENGINE` | `hinglish` (default) or `english` |
-| `TTS_VOICE_HINDI`, `TTS_VOICE` | Kokoro voices for Hindi and English replies |
+| `ELEVENLABS_API_KEY` | Turns on ElevenLabs voices (the key needs only Text to Speech access, plus Voices: Read to list voices). Without it, the local voices are used |
+| `ELEVENLABS_VOICE_FEMALE`, `ELEVENLABS_VOICE_MALE` | ElevenLabs voice IDs (defaults: the built-in Sarah and George); list yours with `.venv/bin/python -m voice.elevenlabs --voices` |
+| `ELEVENLABS_MODEL`, `ELEVENLABS_TIMEOUT_S`, `TTS=local` | Force one ElevenLabs model for every language; seconds before a sentence is spoken locally instead (default 6); ignore the key |
+| `TTS_VOICE_HINDI`, `TTS_VOICE` | Kokoro voices for Hindi and English replies (the fallback voices when ElevenLabs is on) |
+| `HOST`, `SSL_CERTFILE`, `SSL_KEYFILE` | Listen on all interfaces and serve HTTPS, for phones on the local network |
 | `EMBED_DEVICE` | `cpu` (default; steadier) or `mps` for the search models |
 
 ## Code map
@@ -270,9 +296,9 @@ To make the web demo public, put a tunnel in front of port 8080 (e.g. `ngrok htt
 | `server.py` | Web server: one WebSocket per call, streaming speech in and out, the console socket and audio relay |
 | `web/` | The site (`index.html`, `app.js`), "Build your own agent" (`builder.js`), live audio (`live-audio.js`), the agent console (`console.html`, `console.js`), and the in-browser voice detector (`vendor/vad/`) |
 | `ops/` | Departments and routing, the self-service record changes, tickets, and the console's live state |
-| `agent/` | Call memory, prompts, the LLM loops with tools, booking prefetch, caller details, fillers, sentiment, call summary, and custom demo agents (`custom.py`) |
+| `agent/` | Call memory, prompts, the LLM loops with tools, booking prefetch, caller details, fillers, sentiment, call summary, the call languages (`languages.py`), and custom demo agents (`custom.py`, `custom_languages.py`) |
 | `rag/` | Hybrid retrieval and the policy and booking tools |
-| `voice/` | Whisper STT, Kokoro TTS, Silero VAD, sentence splitter |
+| `voice/` | Speech to text (Whisper, IndicConformer), ElevenLabs voices with their disk cache (`elevenlabs.py`), Kokoro and MMS voices, Silero VAD, sentence splitter |
 | `handoff.py` | "Talk to a person": detection, fixed hold/callback lines, briefings, the console key |
 | `notify/` | Telegram (and optional WhatsApp) messages |
 | `ingest/` | Source documents to sections, chunks, the search index and the policy tables |
@@ -290,8 +316,14 @@ To make the web demo public, put a tunnel in front of port 8080 (e.g. `ngrok htt
 - Routing uses keyword and tool rules, not a model; an agent can move a misrouted caller from the console.
 - Self-service changes apply to the fictional demo bookings only (saved in `calls/records.json`).
 - Code-mixed speech quality has been checked by ear on a limited set of samples.
-- Custom demo agents answer from invented sample data, not from real documents or systems, and speak English
-  and Hindi only (no regional languages yet).
+- Custom demo agents answer from invented sample data, not from real documents or systems.
+- The nine added languages' fixed lines were written by an AI and haven't been checked by native speakers. Their
+  answers come from meaning search over the English documents (no keyword search), and keyword rules (caller
+  details, "speak slowly", mood) work in English and Hindi only.
+- The Meta MMS voices (the local fallback for Kannada, Gujarati, Malayalam, Marathi and Punjabi) are licensed for
+  non-commercial use only: fine for a demo, not for a product.
+- ElevenLabs needs the internet. On a poor connection, sentences fall back to the local voices, so one reply can
+  mix two voices.
 - Hands-free listening ends a turn after a 1.3 s pause, so very long pauses mid-sentence can still be taken as
   the end; laptop speakers without headphones can occasionally interrupt AirGenie's own voice.
 - Don't send real customer data through a free LLM tier.
