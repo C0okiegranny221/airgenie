@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>AirGenie · Talk to an airline-policy voice agent in Hindi, English or Hinglish</title>
-<meta name="description" content="AirGenie is an independent voice-agent demo that answers air-travel policy questions out loud, in Hindi, English or Hinglish, from public IndiGo and DGCA documents.">
+<title>AirGenie · Talk to an airline-policy voice agent in 12 languages</title>
+<meta name="description" content="AirGenie is an independent voice-agent demo that answers air-travel policy questions out loud, in Hindi, English, Hinglish and nine more Indian and European languages, from public IndiGo and DGCA documents.">
 <meta name="theme-color" content="#F2C200">
 <link rel="preload" href="/fonts/anek-latin-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%23F2C200'/%3E%3Crect x='2' y='2' width='28' height='28' rx='3' fill='none' stroke='%23111' stroke-width='2.5'/%3E%3Ctext x='16' y='22.5' font-family='Arial' font-weight='900' font-size='16' text-anchor='middle' fill='%23111'%3EAG%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="/styles.css?v=9">
+<link rel="stylesheet" href="/styles.css?v=12">
 </head>
 <body>
 
@@ -44,7 +44,7 @@
     </h1>
     <p class="board__hook">
       <span lang="hi">बोलकर पूछिए: बैगेज, रिफंड, डिले।</span>
-      <span>Ask out loud about baggage, refunds and delays, in Hindi, English or Hinglish, and hear the answer back.</span>
+      <span>Ask out loud about baggage, refunds and delays, in Hindi, English, Hinglish or nine more languages, and hear the answer back.</span>
     </p>
   </section>
 
@@ -88,7 +88,7 @@
         <span class="plate__label"><span lang="hi">अभी भेजें</span><span>Send now</span></span>
       </button>
       <p class="console__help" id="talk-help">Start the call, then just talk: AirGenie answers when you pause, and you can talk over it to interrupt. The same button turns your mic off and on. Headphones work best.</p>
-      <p class="console__help" id="send-now-help">Noisy room? Tap <strong>Send now</strong> (or press the space bar) when you finish speaking, instead of waiting for AirGenie to notice the pause.</p>
+      <p class="console__help" id="send-now-help">Noisy room? Tap <strong>Send now</strong><span class="kbd-only"> (or press the space bar)</span> when you finish speaking, instead of waiting for AirGenie to notice the pause.</p>
       <p class="console__help console__help--person"><svg aria-hidden="true"><use href="#i-person"/></svg><span>Need a person? Ask for an agent, and AirGenie puts you through to the right team (refunds, baggage, booking changes or special assistance), right on this page.</span></p>
 
       <div class="modes">
@@ -190,7 +190,7 @@
               <li><b>Your systems.</b> Real lookups and changes in your CRM, booking or ticketing tools, with identity checks.</li>
               <li><b>Your phone lines.</b> Inbound numbers and outbound calling campaigns, not just a browser call.</li>
               <li><b>Your team in the loop.</b> Handover to a person, callbacks, a live agent console and after-call reports in your tools.</li>
-              <li><b>More languages and voices.</b> Regional Indian languages and premium voices on request.</li>
+              <li><b>Your languages and voice.</b> The twelve languages in this demo, more on request, and a voice chosen or designed for your brand.</li>
             </ul>
             <p class="want__note">This demo doesn't collect contact details. Ask the AirGenie team at the event to get started.</p>
           </div>
@@ -210,7 +210,7 @@
   <section class="build" id="build" aria-labelledby="build-title">
     <div class="section-head">
       <h2 id="build-title" class="section-head__title"><span lang="hi">अपना एजेंट बनाइए</span> Build your own agent</h2>
-      <p class="section-head__lede">Describe any business and what its voice agent should do. AirGenie writes the agent in a few seconds, and you can call it right here, in Hindi or English, on the same voice pipeline. The businesses, people and figures in these demos are made up.</p>
+      <p class="section-head__lede">Describe any business and what its voice agent should do. AirGenie writes the agent in a few seconds, and you can call it right here, in Hindi, English, Hinglish or the nine other languages on the card, on the same voice pipeline. The businesses, people and figures in these demos are made up.</p>
     </div>
     <form class="build__ask" id="build-form" autocomplete="off">
       <label class="type__label" for="build-input"><span lang="hi">अपना बिज़नेस बताइए</span> Describe your business and its agent</label>
@@ -269,7 +269,7 @@
   <section class="route" id="how" aria-labelledby="how-title">
     <div class="section-head">
       <h2 id="how-title" class="section-head__title"><span lang="hi">आवाज़ का रास्ता</span> Where your voice goes</h2>
-      <p class="section-head__lede">Everything except the language model runs on one MacBook, and listening for your turn runs in your browser. Replies are spoken sentence by sentence, so the first sentence plays while the rest is still being written. Times are medians from real calls on this site.</p>
+      <p class="section-head__lede">Speech recognition and policy search run on one MacBook, listening for your turn runs in your browser, and the reply and its voice come from the cloud. Replies are spoken sentence by sentence, so the first sentence plays while the rest is still being written. Times are medians from real calls on this site unless marked otherwise.</p>
     </div>
     <ol class="route__line">
       <li class="stop">
@@ -279,9 +279,9 @@
       </li>
       <li class="stop">
         <h3 class="stop__name">Speech to text</h3>
-        <p class="stop__what">A Whisper model fine-tuned for Hinglish writes Hindi, English or a mix in Roman script.</p>
+        <p class="stop__what">A Whisper model fine-tuned for Hinglish writes Hindi, English or a mix in Roman script. Spanish, French, Italian and Portuguese go to Whisper-turbo; Kannada, Gujarati, Malayalam, Marathi, Punjabi and Urdu to AI4Bharat's IndicConformer.</p>
         <p class="stop__where">Local</p>
-        <p class="stop__time">about 1.9 s</p>
+        <p class="stop__time">about 1.9 s (Hinglish model)</p>
       </li>
       <li class="stop">
         <h3 class="stop__name">Policy search</h3>
@@ -295,11 +295,11 @@
         <p class="stop__where">Cloud</p>
         <p class="stop__time">2.7 s to first words; varies with load</p>
       </li>
-      <li class="stop">
+      <li class="stop stop--cloud">
         <h3 class="stop__name">Speech</h3>
-        <p class="stop__what">Kokoro speaks each sentence: a Hindi voice for Devanagari, an English voice otherwise. English words, PNRs and flight numbers are respelled so the Hindi voice says them right.</p>
-        <p class="stop__where">Local</p>
-        <p class="stop__time">about 0.65 s a sentence</p>
+        <p class="stop__what">ElevenLabs speaks each sentence: Flash v2.5 for English, Hindi, Urdu and the European languages, v3 Conversational for the other Indian languages. Each line is made once and kept, and if the network is slow the local Kokoro and MMS voices take over, so the call never goes silent.</p>
+        <p class="stop__where">Cloud, local fallback</p>
+        <p class="stop__time">0.3–1 s a sentence (first tests)</p>
       </li>
       <li class="stop">
         <h3 class="stop__name">Summary</h3>
@@ -340,7 +340,7 @@
       <div class="plates__item">
         <dt><span lang="hi">टेक्स्ट से आवाज़</span>Speech synthesis</dt>
         <dd><span class="plates__num">0.65</span> s</dd>
-        <p class="plates__basis">Median per sentence, about nine times faster than real time.</p>
+        <p class="plates__basis">Median per sentence for the local Kokoro voice, about nine times faster than real time. It is now the fallback; ElevenLabs speaks first.</p>
       </div>
       <div class="plates__item plates__item--wide">
         <dt><span lang="hi">असली कॉल में</span>In real calls</dt>
@@ -356,7 +356,7 @@
   <div class="foot__inner">
     <p class="foot__name"><span lang="hi">एयरजीनी</span> AirGenie</p>
     <p>An independent proof of concept built for the Whispr hackathon. It answers from public documents: the DGCA Civil Aviation Requirement on denied boarding, cancellations and delays (Section 3, Series M, Part IV), and IndiGo's published Conditions of Carriage, passenger-rights notices and baggage policy, as retrieved on 16 October 2026. It is not affiliated with or endorsed by IndiGo. Bookings are fictional; the few changes AirGenie can make (assistance requests, contact details, refund requests) only touch this demo's copy. Fees can change: confirm before you travel.</p>
-    <p>Calls are transcribed, and a summary of each call is sent to the demo team on Telegram. Please don't share real personal or booking details.</p>
+    <p>Calls are transcribed, and a summary of each call is sent to the demo team on Telegram. AirGenie's replies are sent to ElevenLabs to be spoken. Please don't share real personal or booking details.</p>
   </div>
 </footer>
 

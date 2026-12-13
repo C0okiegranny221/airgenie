@@ -417,9 +417,13 @@ svg { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 2
   .tt td:nth-child(6) { grid-column: 2; grid-row: 2; text-align: right; }
 }
 @media (max-width: 640px) {
-  .strip { flex-direction: column; align-items: flex-start; gap: var(--space-2); }
-  .strip__nav { width: 100%; }
-  .strip__nav a { flex: 1; justify-content: center; padding-inline: .4rem; font-size: .82rem; }
+  .strip { flex-direction: column; align-items: stretch; gap: var(--space-2); padding-block: var(--space-2) var(--space-3); }
+  .strip__note { text-align: center; }
+  /* Phones: the five links wrap into two even rows (each label on one line, same height, centred) instead of five
+     squeezed boxes where "Build your own" took three lines. */
+  .strip__nav { flex-wrap: wrap; gap: 6px; }
+  .strip__nav a { flex: 1 1 auto; justify-content: center; align-items: center; min-height: 40px;
+                  padding: .35rem .6rem; font-size: .85rem; white-space: nowrap; }
   .board { padding-inline: var(--space-5); }
   .rivet { width: 10px; height: 10px; }
   .rivet--tl, .rivet--tr { top: 9px; } .rivet--bl, .rivet--br { bottom: 9px; }
@@ -498,3 +502,8 @@ svg { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 2
 .want__title { font-weight: 800; }
 .want__list { display: grid; gap: var(--space-2); }
 .want__note { font-size: .92rem; color: var(--ink-soft); }
+
+/* Touch screens have no space bar: hide the keyboard hint in the Send now help. */
+@media (hover: none), (max-width: 640px) { .kbd-only { display: none; } }
+/* After .build__input's base rule, so it wins: on phones the example text fits instead of being cut mid-line. */
+@media (max-width: 640px) { .build__input { min-height: 8rem; font-size: 1rem; } }
