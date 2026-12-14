@@ -107,14 +107,23 @@ startup (`_line_text`) and made the first time a call needs one (`Call.line` →
 not made yet is skipped and made in the background (`ready_clips`, `make_line_later`; custom agents' fillers the same
 way). Elderly speed is never a second request: `elevenlabs.synthesize` fetches the normal clip and slows it locally
 with `stretch` (WSOLA, pitch kept, ~17 ms for 8 s), so slow lines share the normal line's cache. Readiness is the
-`_ready` event, not a cached greeting. Fixed lines never wait on the network (`server._speak_fixed`): if
-every sentence is already on disk (`elevenlabs.is_cached`) it plays from there, otherwise the local voice speaks it
-at once and ElevenLabs makes it in the background, swapped in for next time (a call once waited 7 s for an ElevenLabs
+`_ready` event, not a cached greeting. Fixed lines never hang on the network (`server._speak_fixed`): if
+every sentence is already on disk (`elevenlabs.is_cached`) it plays from there; otherwise past a short wait (below)
+the local voice speaks it and ElevenLabs finishes it in the background, swapped in for next time (a call once waited 7 s for an ElevenLabs
 connect timeout before its greeting). Each call start opens the ElevenLabs connection in the background
 (`elevenlabs.warm`, free), since on venue Wi-Fi the TLS handshake alone took 7 s. A line held in its local version is
 retried in the background each time it's used, at most every `UPGRADE_RETRY_S` (30 s; `_placeholders`), because one
-that fell back at its first use once stayed local for the whole run. The main greeting is made in the background
-right after startup, so the first call already hears the ElevenLabs voice. Tests
+that fell back at its first use once stayed local for the whole run. The main greeting is made in the background right after startup; every other line only when a call first needs it
+(the user does not want lines generated ahead of time). That first use waits up to `FIXED_WAIT_S` (3 s,
+`FIXED_LINE_WAIT_S`) for ElevenLabs before falling back to the local voice: with no wait, a line's first use was
+always local, and the handover's "please hold" switched to the old voice mid-call (2026-12-13). Speed and pauses: requests ask for `ELEVENLABS_SPEED` 0.95 (Flash read ~10% faster than Kokoro; part
+of the cache key), and `_pad` trims each clip to its speech and adds `LEAD_S`/`TRAIL_S` silence (ElevenLabs clips
+had ~0.03 s, so sentences ran together and sounded rushed). Consistency (2026-12-13: "too loud at the start, voice
+changes sentence to sentence"): `tts.synthesize` passes every clip, ElevenLabs or local, through `tts.level`
+(speech at `TARGET_DBFS` -20, peak under -1 dBFS; ElevenLabs came at ~-10 with full-scale peaks, Kokoro en/hi at
+~-24/-16); AirGenie calls send one `language_code` for the whole call (`en` for English callers, otherwise `hi`, even
+for the greeting's English sentence, which once went with none and changed accent); and requests carry fixed
+`VOICE_SETTINGS` (Flash stability 0.65; v3 takes only 0/0.5/1) and `SEED`, both part of the cache key. Tests
 blank the key in `conftest.py`. The startup line and `/api/health` say which voice is in use and the characters billed.
 
 **Web server** (`server.py`), one WebSocket per call at `/ws`:

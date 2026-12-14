@@ -44,6 +44,18 @@ _refused: set[str] = set()
 VOICES = {"female": os.getenv("ELEVENLABS_VOICE_FEMALE", "EXAVITQu4vr4xnSDxMaL"),   # Sarah
           "male": os.getenv("ELEVENLABS_VOICE_MALE", "JBFqnCBsd6RMkjVDRZzb")}       # George
 TIMEOUT_S = float(os.getenv("ELEVENLABS_TIMEOUT_S", "6"))   # past this a sentence is spoken locally instead
+# Requested speaking speed. Flash read some sentences ~10% faster than Kokoro (21.8 vs ~20 chars/s, 2026-12-13);
+# a touch slower sounds calmer on a phone call. Part of the cache key: changing it re-voices lines once.
+BASE_SPEED = float(os.getenv("ELEVENLABS_SPEED", "0.95"))
+# Silence around each sentence's clip. ElevenLabs clips start ~30 ms into speech and sometimes end ~20 ms after it,
+# so a reply's sentences ran together and sounded rushed; Kokoro leaves ~0.8 s between sentences.
+LEAD_S, TRAIL_S = 0.12, 0.38
+# Steadier delivery from one sentence (one request) to the next: each sentence is its own request, and at the voice's
+# default stability (0.5) neighbouring sentences came back with audibly different delivery (2026-12-13). v3 takes
+# only 0.0 / 0.5 / 1.0 for stability. A fixed seed makes the same text come back the same way.
+VOICE_SETTINGS = {FLASH: {"stability": 0.65, "similarity_boost": 0.8, "style": 0.0},
+                  CONVERSATIONAL: {"stability": 0.5, "similarity_boost": 0.8}}
+SEED = 7
 PAUSE_S = 30.0          # after a timeout or server error, local voices only for this long (no stacked waits)
 CACHE_DIR = Path(os.getenv("TTS_CACHE_DIR", str(ROOT / "calls" / "tts_cache")))
 
@@ -125,13 +137,21 @@ def prepare(text: str, language: str | None, female: bool, airline: bool = True)
     text = re.sub(r"(?<=\d),(?=\d)", "", text)
     if hindi and female and not lang:
         text = feminine_first_person(text)
-    code = "hi" if hindi else (lang.code if lang else None)
+    if lang:
+        code = "hi" if hindi else lang.code
+    elif airline:
+        # One language code for the whole AirGenie call, whatever each sentence's script: the greeting is two Hindi
+        # sentences and one English one, and sending the English one with no code switched accent and delivery
+        # mid-greeting (2026-12-13). English callers' replies are English; everything else is read as Hindi.
+        code = "en" if language == "english" else "hi"
+    else:                                       # custom agents: one language per call, so the script decides
+        code = "hi" if hindi else None
     return re.sub(r"\s+", " ", text).strip(), code
 
 
 def _cache_path(model: str, voice_id: str, text: str, speed: float, code: str | None) -> Path:
-    key = hashlib.sha256(json.dumps([model, voice_id, text, round(speed, 2), code, FORMAT],
-                                    ensure_ascii=False).encode()).hexdigest()
+    key = hashlib.sha256(json.dumps([model, voice_id, text, round(speed, 2), code, FORMAT,
+                                     VOICE_SETTINGS.get(model), SEED], ensure_ascii=False).encode()).hexdigest()
     return CACHE_DIR / key[:2] / f"{key}.pcm"
 
 
@@ -166,7 +186,25 @@ def stretch(x: np.ndarray, rate: float, rate_hz: int = CONFIG.tts_rate) -> np.nd
 
 
 def _pcm(data: bytes) -> np.ndarray:
-    return np.frombuffer(data[: len(data) // 2 * 2], dtype="<i2").astype(np.float32) / 32768.0
+    return _pad(np.frombuffer(data[: len(data) // 2 * 2], dtype="<i2").astype(np.float32) / 32768.0)
+
+
+def _pad(a: np.ndarray, rate: int = CONFIG.tts_rate) -> np.ndarray:
+    """The same silence before and after every sentence (LEAD_S / TRAIL_S), whatever the clip came with."""
+    loud = np.flatnonzero(np.abs(a) > 0.01)
+    if not len(loud):
+        return a
+    margin = int(0.03 * rate)                       # keep soft onsets and tails just under the threshold
+    start, end = max(0, loud[0] - margin), min(len(a), loud[-1] + 1 + margin)
+    lead = max(0, int(LEAD_S * rate) - (loud[0] - start))       # kept margin counts towards the pause
+    trail = max(0, int(TRAIL_S * rate) - (end - loud[-1] - 1))
+    return np.concatenate([np.zeros(lead, np.float32), a[start:end],
+                           np.zeros(trail, np.float32)]).astype(np.float32)
+
+
+def available() -> bool:
+    """On and not pausing after a network failure."""
+    return enabled() and time.monotonic() >= _state["paused_until"]
 
 
 def _http():
@@ -199,7 +237,7 @@ def is_cached(text: str, voice: str | None = None, speed: float = 1.0, voices: t
     sent, code = prepare(text, language, sex == "female", airline)
     if not re.search(r"\w", sent):
         return True
-    return any(_cache_path(m, VOICES[sex], sent, 1.0, code).exists() for m in models_for(code))
+    return any(_cache_path(m, VOICES[sex], sent, BASE_SPEED, code).exists() for m in models_for(code))
 
 
 def _turn_off(reason: str) -> None:
@@ -233,7 +271,7 @@ def synthesize(text: str, voice: str | None = None, speed: float = 1.0, voices: 
     if not re.search(r"\w", sent):
         return np.zeros(0, dtype=np.float32)
     voice_id = VOICES[sex]
-    speed = 1.0
+    speed = BASE_SPEED
     for model in models_for(code):
         path = _cache_path(model, voice_id, sent, speed, code)
         if path.exists():
@@ -242,7 +280,8 @@ def synthesize(text: str, voice: str | None = None, speed: float = 1.0, voices: 
             return _pcm(path.read_bytes())
         if time.monotonic() < _state["paused_until"]:
             break
-        body = {"text": sent, "model_id": model, "voice_settings": {"speed": speed}}
+        body = {"text": sent, "model_id": model, "voice_settings": {**VOICE_SETTINGS.get(model, {}), "speed": speed},
+                "seed": SEED}
         if model == FLASH:                      # off by default on Flash: prices, dates and times read badly
             body["apply_text_normalization"] = "on"
         if code:
@@ -263,7 +302,7 @@ def synthesize(text: str, voice: str | None = None, speed: float = 1.0, voices: 
             tmp = path.with_suffix(".tmp")
             tmp.write_bytes(r.content)
             tmp.replace(path)
-            return _pcm(r.content)
+            return _pcm(r.content)                      # cached raw; padded on every read
         detail = r.text[:300]
         if r.status_code in (401, 403) or "quota" in detail.lower():
             _turn_off(f"HTTP {r.status_code}: {detail[:160]}")

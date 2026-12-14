@@ -8,11 +8,11 @@ window.LiveAudio = (() => {
   const WORKLET = `class L extends AudioWorkletProcessor{process(i){const c=i[0]&&i[0][0];if(c)this.port.postMessage(c.slice(0));return true}}registerProcessor("live-cap",L);`;
   let workletUrl = null;
 
-  function create({ context, onFrame }) {
+  function create({ context, onFrame, output }) {
     const ctx = context;
     let stream = null, src = null, node = null, sink = null, pending = [], pendingLen = 0, muted = false;
     let nextTime = 0;
-    const out = ctx.createGain(); out.connect(ctx.destination);
+    const out = ctx.createGain(); out.connect(output || ctx.destination);   // output: the page's bus (phone boost)
     const sources = new Set();
 
     function emit() {

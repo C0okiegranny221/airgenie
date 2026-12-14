@@ -135,11 +135,16 @@ def end_call(session: CallSession, reason: str) -> dict | None:
     """Summarise the call and copy transcript + summary into the report."""
     if not session.turns:
         return None
-    try:
-        summary = summary_mod.generate(session)
-    except Exception as e:  # keep the transcript even if the summary fails
-        summary = None
-        print(f"[summary failed: {type(e).__name__}: {e}]")
+    summary, error = None, ""
+    for attempt in (1, 2):  # one retry: a hung-up call once got no summary from a one-off model failure (2026-12-13)
+        try:
+            summary = summary_mod.generate(session)
+            break
+        except Exception as e:  # keep the transcript even if the summary fails
+            error = f"{type(e).__name__}: {str(e)[:300]}"
+            print(f"[summary attempt {attempt} failed: {error}]", flush=True)
+            if attempt == 1:
+                time.sleep(2)
     files = [save_artifact("calls", f"{session.call_id}_transcript", session.transcript_path.read_text(), "jsonl")]
     if summary:
         files.append(save_artifact("calls", f"{session.call_id}_summary", (session.dir / "summary.md").read_text()))
@@ -147,7 +152,8 @@ def end_call(session: CallSession, reason: str) -> dict | None:
     rows = [{"turn": t["turn"], "caller": t["user_text"][:70], "tools": ", ".join(c["name"] for c in t["tool_calls"]) or "-",
              "retrieval_ms": t["latency_ms"].get("retrieval"), "first_text_ms": t["latency_ms"].get("llm_first_text"),
              "cache_read": t["usage"].get("cache_read_input_tokens")} for t in session.turns]
-    check = "" if not summary else f"\n\nSummary figure check: {'passed' if summary['validation']['passed'] else 'FAILED'}."
+    check = f"\n\nSummary FAILED: {error}" if not summary else \
+        f"\n\nSummary figure check: {'passed' if summary['validation']['passed'] else 'FAILED'}."
     log_entry("calls", f"Call {session.call_id} ({session.mode}, {len(session.turns)} turns, ended: {reason})",
               md_table(rows) + check, files)
     return summary

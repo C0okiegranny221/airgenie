@@ -125,18 +125,26 @@ def _all_on_disk(text: str, voices, language, voice) -> bool:
 _placeholders: dict = {}
 _upgrading: set = set()
 UPGRADE_RETRY_S = 30.0
+# How long a fixed line that isn't on disk yet waits for its ElevenLabs version before the local voice speaks it.
+# Without a wait, a line's first use was always the local voice: at handover the "please hold" line switched to the
+# old voice mid-call (2026-12-13). Lines are still made only when a call first needs them, never ahead of time.
+FIXED_WAIT_S = float(os.getenv("FIXED_LINE_WAIT_S", "3"))
 
 
-def _upgrade(tag, args: tuple, store) -> None:
-    """Make the ElevenLabs version of a fixed line in the background and swap it in; retried later if it fails."""
+def _upgrade(tag, args: tuple, store) -> tuple[threading.Event, dict] | None:
+    """Make the ElevenLabs version of a fixed line in the background and swap it in; retried later if it fails.
+    Returns (done, box): box["clips"] holds the ElevenLabs version once done is set, if it worked. None if this line
+    is already being made."""
     if tag in _upgrading:
-        return
+        return None
     _upgrading.add(tag)
+    done, box = threading.Event(), {}
 
     def run():
         try:
             better = _speak(*args)
             if _all_on_disk(args[0], args[2], args[3], args[4]):
+                box["clips"] = better
                 store(better)
                 _placeholders.pop(tag, None)
                 return
@@ -144,9 +152,11 @@ def _upgrade(tag, args: tuple, store) -> None:
             log(f"[lines] ElevenLabs version failed: {type(e).__name__}: {e}")
         _placeholders[tag] = (args, store, time.monotonic() + UPGRADE_RETRY_S)
     try:
-        threading.Thread(target=lambda: (run(), _upgrading.discard(tag)), daemon=True).start()
+        threading.Thread(target=lambda: (run(), _upgrading.discard(tag), done.set()), daemon=True).start()
     except Exception:
         _upgrading.discard(tag)
+        return None
+    return done, box
 
 
 def _retry_placeholder(tag) -> None:
@@ -157,14 +167,20 @@ def _retry_placeholder(tag) -> None:
 
 
 def _speak_fixed(text: str, speed: float, voices, language, voice, store, tag=None) -> list[tuple[str, bytes]]:
-    """A fixed line with no network wait. With ElevenLabs, if every sentence is already on disk it's read from
-    there; otherwise the local voice speaks it now and ElevenLabs makes it in the background, and `store(clips)`
-    swaps it in for next time (retried every UPGRADE_RETRY_S while it fails). A greeting must never wait on a slow
-    network (2026-12-13: a call waited 7 s for an ElevenLabs connect timeout before its greeting)."""
+    """A fixed line, made the first time a call needs it. With ElevenLabs, if every sentence is already on disk it's
+    read from there; otherwise ElevenLabs makes it now, and the line waits up to FIXED_WAIT_S for it, so its first use
+    is in the same voice as the rest of the call. Past that (slow network) the local voice speaks it and the
+    ElevenLabs version is swapped in for next time via `store(clips)` (retried every UPGRADE_RETRY_S while it fails):
+    a greeting must never hang on a slow network (2026-12-13: a call waited 7 s for a connect timeout)."""
     if not _lazy() or _all_on_disk(text, voices, language, voice):
         return _speak(text, speed, voices, language, voice)
+    args = (text, speed, voices, language, voice)
+    job = _upgrade(tag or args, args, store) if elevenlabs.available() else None
+    if job is not None and job[0].wait(FIXED_WAIT_S) and "clips" in job[1]:
+        return job[1]["clips"]
     clips = _speak_local(text, speed, voices, language, voice)
-    _upgrade(tag or (text, speed, voices, language, voice), (text, speed, voices, language, voice), store)
+    if job is None and not elevenlabs.available():
+        _upgrade(tag or args, args, store)              # network paused: no wait now; swapped in or retried later
     return clips
 
 

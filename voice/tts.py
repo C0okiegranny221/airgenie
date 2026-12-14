@@ -256,8 +256,38 @@ def _synthesize_extra(text: str, language: str, speed: float, voice: str | None 
     return np.concatenate([np.asarray(c, dtype=np.float32) for c in chunks])
 
 
+# Every sentence leaves at the same loudness, whichever voice made it. ElevenLabs clips came at about -10 dBFS
+# speech level and peaked at full scale; Kokoro's English and Hindi voices at about -24 and -16; so a call started
+# very loud (the greeting) and the level jumped between sentences (2026-12-13).
+TARGET_DBFS = -16.0     # -20 was too quiet on phones, whose mic mode already lowers playback
+PEAK_MAX = 0.89          # -1 dBFS
+
+
+def level(audio: np.ndarray) -> np.ndarray:
+    """Scale to TARGET_DBFS measured over speech only (20 ms frames above -40 dBFS), never past PEAK_MAX."""
+    if audio is None or not len(audio):
+        return audio
+    n = len(audio) // 480 * 480
+    if n == 0:
+        return audio
+    frames = np.sqrt(np.mean(audio[:n].reshape(-1, 480) ** 2, axis=1))
+    speech = frames[frames > 0.01]
+    peak = float(np.abs(audio).max())
+    if not len(speech) or peak <= 0:
+        return audio
+    gain = 10 ** (TARGET_DBFS / 20) / float(np.sqrt(np.mean(speech ** 2)))
+    gain = min(gain, PEAK_MAX / peak)
+    return (audio * gain).astype(np.float32)
+
+
 def synthesize(text: str, voice: str | None = None, speed: float = 1.0, voices: tuple[str, str] | None = None,
                airline: bool = True, language: str | None = None, local: bool = False) -> np.ndarray:
+    """Float32 mono audio at CONFIG.tts_rate for one piece of text, levelled (see `level`). Arguments: `_synthesize`."""
+    return level(_synthesize(text, voice, speed, voices, airline, language, local))
+
+
+def _synthesize(text: str, voice: str | None = None, speed: float = 1.0, voices: tuple[str, str] | None = None,
+                airline: bool = True, language: str | None = None, local: bool = False) -> np.ndarray:
     """Float32 mono audio at CONFIG.tts_rate for one piece of text. speed < 1 speaks more slowly (elderly mode).
     voices: an (English, Hindi) voice pair, picked by the text's script (custom demo agents); a male pair ("hm_")
     also turns off the feminine first-person fix. language: the call's language; an extra one (agent/languages.py)

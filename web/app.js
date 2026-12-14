@@ -253,10 +253,23 @@
 
   /* ---------------- playback: a gapless queue of WAV clips ---------------- */
   const player = (() => {
-    let ctx = null, nextTime = 0, live = 0, chain = Promise.resolve(), gen = 0;
+    let ctx = null, bus = null, nextTime = 0, live = 0, chain = Promise.resolve(), gen = 0;
     const sources = new Set();
+    // Phones drop playback volume a lot while the mic is open: echo cancellation puts iOS and Android into
+    // voice-call audio mode (2026-12-13, "volume reduces significantly when using the microphone on the phone").
+    // Everything the caller hears goes through one bus: +6 dB on touch devices, then a limiter so it can't clip.
+    const PHONE_GAIN = window.matchMedia && matchMedia("(pointer: coarse)").matches ? 2.0 : 1.0;
     return {
       context() { return ctx || (ctx = new (window.AudioContext || window.webkitAudioContext)()); },
+      output() {
+        if (bus) return bus;
+        const c = this.context(), limiter = c.createDynamicsCompressor();
+        limiter.threshold.value = -3; limiter.knee.value = 0; limiter.ratio.value = 20;
+        limiter.attack.value = 0.002; limiter.release.value = 0.1;
+        bus = c.createGain(); bus.gain.value = PHONE_GAIN;
+        bus.connect(limiter); limiter.connect(c.destination);
+        return bus;
+      },
       resume() { const c = this.context(); if (c.state === "suspended") c.resume(); },
       active() { return live > 0; },
       enqueue(buffer, onStart) {
@@ -267,7 +280,7 @@
         chain = chain.then(() => c.decodeAudioData(buffer)).then((audio) => {
           if (myGen !== gen) return;
           const src = c.createBufferSource();
-          src.buffer = audio; src.connect(c.destination);
+          src.buffer = audio; src.connect(this.output());
           const at = Math.max(c.currentTime + 0.03, nextTime);
           src.start(at); nextTime = at + audio.duration; sources.add(src);
           if (onStart) setTimeout(onStart, Math.max(0, (at - c.currentTime) * 1000));
@@ -755,7 +768,7 @@
 
   async function goLive(agentName, team) {
     try {
-      live = window.LiveAudio.create({ context: player.context(), onFrame: (b) => send(b) });
+      live = window.LiveAudio.create({ context: player.context(), output: player.output(), onFrame: (b) => send(b) });
       await live.startMic();
       info(`You're through to ${agentName || "a person"} from the ${team || "support"} team. Speak normally; tap “End the call with the team” when you're done.`);
     } catch (err) {

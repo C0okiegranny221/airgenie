@@ -41,6 +41,8 @@ def eleven(monkeypatch, tmp_path):
 
 
 PCM = (np.ones(2400) * 1000).astype("<i2").tobytes()   # 0.1 s at 24 kHz
+LEAD, TRAIL = int(el.LEAD_S * 24000), int(el.TRAIL_S * 24000)
+PADDED = LEAD + 2400 + TRAIL                             # every clip gets the same silence before and after
 
 
 def test_off_without_a_key(monkeypatch):
@@ -51,10 +53,10 @@ def test_off_without_a_key(monkeypatch):
 def test_speaks_then_serves_the_same_line_from_disk(eleven):
     client = eleven(FakeResponse(200, PCM))
     a = el.synthesize("Hola, soy AirGenie.", language="spanish")
-    assert len(a) == 2400 and abs(a[0] - 1000 / 32768) < 1e-6
+    assert len(a) == PADDED and not a[:LEAD].any() and abs(a[LEAD] - 1000 / 32768) < 1e-6 and not a[-TRAIL:].any()
     url, params, body = client.calls[0]
     assert url == f"/text-to-speech/{el.VOICES['female']}" and params == {"output_format": "pcm_24000"}
-    assert body["model_id"] == "eleven_flash_v2_5" and body["language_code"] == "es" and body["voice_settings"] == {"speed": 1.0}
+    assert body["model_id"] == "eleven_flash_v2_5" and body["language_code"] == "es" and body["voice_settings"] == {**el.VOICE_SETTINGS[el.FLASH], "speed": el.BASE_SPEED} and body["seed"] == el.SEED
     assert body["apply_text_normalization"] == "on"
     b = el.synthesize("Hola, soy AirGenie.", language="spanish")    # restart-proof: from the file, no request
     assert len(client.calls) == 1 and np.array_equal(a, b) and el.stats()["cache_hits"] == 1
@@ -71,7 +73,7 @@ def test_voice_gender_follows_the_local_voice():
 
 def test_text_preparation():
     text, code = el.prepare("Your PNR is M4D8RT, see https://x.io **now**. Fee ₹1,500.", None, True)
-    assert "M 4 D, 8 R T" in text and "the IndiGo website" in text and "*" not in text and "1500" in text and code is None
+    assert "M 4 D, 8 R T" in text and "the IndiGo website" in text and "*" not in text and "1500" in text and code == "hi"
     text, code = el.prepare("मैं देखता हूँ।", None, True)
     assert text == "मैं देखती हूँ।" and code == "hi"                  # the feminine safety net stays
     assert el.prepare("मैं देखता हूँ।", None, False)[0] == "मैं देखता हूँ।"
@@ -80,7 +82,11 @@ def test_text_preparation():
     assert el.prepare("ನಮಸ್ಕಾರ", "kannada", False)[1] == "kn"
     assert el.prepare("नमस्कार, मी एअरजीनी बोलतो.", "marathi", False)[1] == "mr"   # Devanagari, but Marathi
     assert el.prepare("ਸਤ ਸ੍ਰੀ ਅਕਾਲ। ਮੈਂ ਮਦਦ ਕਰ ਸਕਦਾ ਹਾਂ।", "punjabi", False)[1] == "pa"   # the danda isn't Hindi
-    assert el.prepare("Hello। Fine.", None, True)[1] is None
+    # AirGenie calls: one code per call, whatever the sentence's script (the greeting mixes both)
+    assert el.prepare("Hi, how can I help?", None, True)[1] == "hi"
+    assert el.prepare("Hi, how can I help?", "english", True)[1] == "en"
+    assert el.prepare("Fine.", "hinglish", True)[1] == "hi"
+    assert el.prepare("Hello। Fine.", None, True, airline=False)[1] is None      # custom agents: the script
 
 
 def test_elderly_speed_is_the_normal_clip_slowed_locally(eleven):
@@ -89,8 +95,8 @@ def test_elderly_speed_is_the_normal_clip_slowed_locally(eleven):
     client = eleven(FakeResponse(200, long_pcm))
     slow = el.synthesize("Hello there.", speed=0.8)
     normal = el.synthesize("Hello there.")
-    assert len(client.calls) == 1 and client.calls[0][2]["voice_settings"] == {"speed": 1.0}
-    assert len(normal) == 24000 and abs(len(slow) / len(normal) - 1 / 0.8) < 0.05      # 25% longer
+    assert len(client.calls) == 1 and client.calls[0][2]["voice_settings"]["speed"] == el.BASE_SPEED
+    assert abs(len(normal) - (24000 + LEAD + TRAIL)) < 200 and abs(len(slow) / len(normal) - 1 / 0.8) < 0.05
     assert el.stats()["chars"] == len("Hello there.")
 
 
@@ -129,7 +135,7 @@ def test_cheap_models_per_language(eleven):
 def test_a_refused_model_moves_to_the_next(eleven):
     client = eleven(FakeResponse(400, text='{"detail":"model_id eleven_flash_v2_5 is not supported here"}'),
                     FakeResponse(200, PCM))
-    assert len(el.synthesize("Hello.")) == 2400
+    assert len(el.synthesize("Hello.")) == PADDED
     assert [c[2]["model_id"] for c in client.calls] == ["eleven_flash_v2_5", "eleven_v3_conversational"]
     assert el.models_for("en") == ["eleven_v3_conversational"]
 
@@ -138,18 +144,21 @@ def test_tts_uses_elevenlabs_first_and_local_when_it_fails(eleven, monkeypatch):
     local = []
     monkeypatch.setattr(tts, "_synthesize_extra", lambda text, language, speed, voice=None: local.append(text) or np.zeros(5))
     eleven(FakeResponse(200, PCM), FakeResponse(503, text="busy"))
-    assert len(tts.synthesize("Hola.", language="spanish")) == 2400 and local == []
+    assert len(tts.synthesize("Hola.", language="spanish")) == PADDED and local == []
     assert len(tts.synthesize("Adiós.", language="spanish")) == 5 and local == ["Adiós."]
     assert len(tts.synthesize("Otra.", language="spanish", local=True)) == 5      # warm-up path never calls out
 
 
-def test_fixed_lines_never_wait_on_the_network(monkeypatch):
-    """Not on disk yet: the local voice speaks it at once, ElevenLabs makes it in the background for next time."""
+def test_fixed_lines_never_wait_on_a_paused_network(monkeypatch):
+    """Not on disk and ElevenLabs paused after a network failure: the local voice speaks it at once, and ElevenLabs
+    makes it in the background for next time."""
     import threading
     import server
 
     calls = []
     monkeypatch.setattr(server, "_lazy", lambda: True)
+    monkeypatch.setattr(server.elevenlabs, "available", lambda: False)
+    monkeypatch.setattr(server, "_upgrading", set())
     on_disk = {"yes": False}
     monkeypatch.setattr(server.elevenlabs, "is_cached", lambda *a, **k: on_disk["yes"])
     monkeypatch.setattr(server, "_speak_local", lambda *a, **k: calls.append("local") or [("Hi.", b"local")])
@@ -199,3 +208,58 @@ def test_a_line_that_fell_back_is_retried_later(monkeypatch):
     server.make_line("greeting")                                    # retry starts (may finish before it returns)
     settle()
     assert server.make_line("greeting") == [("Hi.", b"eleven")] and not server._placeholders
+
+
+def test_clip_edges_are_evened_out():
+    """Clips that start or end right on the speech get the same pause as every other sentence; long silences shrink."""
+    speech = np.ones(4800, np.float32) * 0.5
+    tight = el._pad(speech)
+    loose = el._pad(np.concatenate([np.zeros(24000, np.float32), speech, np.zeros(24000, np.float32)]))
+    assert len(tight) == len(loose) == LEAD + 4800 + TRAIL
+    assert not el._pad(np.zeros(100, np.float32)).any()       # silence stays as it is
+
+
+def test_first_use_waits_briefly_for_the_elevenlabs_voice(monkeypatch):
+    """A line not on disk yet (e.g. "please hold" at a handover) is made when first needed, and waits a moment for
+    ElevenLabs instead of switching to the local voice. Nothing is made ahead of time."""
+    import threading
+    import server
+
+    monkeypatch.setattr(server, "_lazy", lambda: True)
+    monkeypatch.setattr(server.elevenlabs, "available", lambda: True)
+    monkeypatch.setattr(server, "_placeholders", {})
+    monkeypatch.setattr(server, "_upgrading", set())
+    monkeypatch.setattr(server, "FIXED_WAIT_S", 1.0)
+    disk = set()
+    monkeypatch.setattr(server, "_all_on_disk", lambda text, *a: text in disk)
+    monkeypatch.setattr(server, "_speak_local", lambda text, *a, **k: [(text, b"local")])
+    slow = {"s": 0.0}
+
+    def eleven(text, *a, **k):
+        __import__("time").sleep(slow["s"]); disk.add(text)
+        return [(text, b"eleven")]
+    monkeypatch.setattr(server, "_speak", eleven)
+    stored = []
+    assert server._speak_fixed("Please hold.", 1.0, None, None, None, stored.append) == [("Please hold.", b"eleven")]
+
+    slow["s"] = 1.5                                   # slow network: local now, ElevenLabs swapped in when it lands
+    swapped = threading.Event()
+    assert server._speak_fixed("Goodbye.", 1.0, None, None, None,
+                               lambda c: (stored.append(c), swapped.set())) == [("Goodbye.", b"local")]
+    assert swapped.wait(3) and stored[-1] == [("Goodbye.", b"eleven")]
+
+
+
+def test_every_sentence_leaves_at_the_same_level():
+    """A loud ElevenLabs clip and a quiet local one come out at the same speech level, and never clip."""
+    from voice import tts
+
+    t = np.arange(24000) / 24000
+    loud = (0.99 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+    quiet = (0.05 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+    rms = lambda a: 20 * np.log10(np.sqrt(np.mean(a ** 2)))
+    a, b = tts.level(loud), tts.level(quiet)
+    assert abs(rms(a) - tts.TARGET_DBFS) < 0.5 and abs(rms(b) - tts.TARGET_DBFS) < 0.5
+    spiky = quiet.copy(); spiky[100] = 0.9                 # a peak that full gain would push past full scale
+    assert np.abs(tts.level(spiky)).max() <= tts.PEAK_MAX + 1e-6
+    assert not tts.level(np.zeros(4800, np.float32)).any() and len(tts.level(np.zeros(0, np.float32))) == 0
